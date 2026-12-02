@@ -1,0 +1,20 @@
+{
+  "name": "mindoba",
+  "version": "1.0.0",
+  "description": "A signed mandate (მინდობილობა) and an independent guard for AI shopping agents on Georgian payment rails",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node scripts/start.mjs",
+    "test": "node --test --test-concurrency=1 test/unit.test.mjs test/e2e.test.mjs",
+    "redteam": "node scripts/redteam.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}

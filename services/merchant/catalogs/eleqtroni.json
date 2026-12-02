@@ -1,0 +1,113 @@
+{
+  "id": "eleqtroni",
+  "name": "ელექტრონი",
+  "city": "თბილისი",
+  "delivery_fee": 5,
+  "free_delivery_from": 200,
+  "products": [
+    {
+      "sku": "EL-JBL-T520",
+      "title": "JBL Tune 520BT უსადენო ყურსასმენი",
+      "brand": "JBL",
+      "category": "audio",
+      "tags": ["ყურსასმენი", "უსადენო", "bluetooth", "headphones", "wireless"],
+      "price": 149,
+      "stock": 12,
+      "delivery_days": 1,
+      "rating": 4.5,
+      "warranty_months": 12,
+      "description": "ყურზე დასადები Bluetooth 5.3 ყურსასმენი. მუშაობს 57 საათამდე ერთი დამუხტვით, იკეცება, აქვს მიკროფონი ზარებისთვის."
+    },
+    {
+      "sku": "EL-SONY-CH520",
+      "title": "Sony WH-CH520 უსადენო ყურსასმენი",
+      "brand": "Sony",
+      "category": "audio",
+      "tags": ["ყურსასმენი", "უსადენო", "bluetooth", "headphones", "wireless"],
+      "price": 169,
+      "stock": 7,
+      "delivery_days": 1,
+      "rating": 4.6,
+      "warranty_months": 24,
+      "description": "მსუბუქი ყურზე დასადები ყურსასმენი, 50 საათი მუშაობა, ორ მოწყობილობასთან ერთდროული კავშირი, ხმის მორგება აპლიკაციიდან."
+    },
+    {
+      "sku": "EL-ANKER-Q30",
+      "title": "Soundcore Life Q30 ხმაურის ჩამხშობი ყურსასმენი",
+      "brand": "Anker",
+      "category": "audio",
+      "tags": ["ყურსასმენი", "უსადენო", "anc", "ხმაურის ჩახშობა", "headphones", "noise cancelling"],
+      "price": 189,
+      "stock": 4,
+      "delivery_days": 2,
+      "rating": 4.7,
+      "warranty_months": 18,
+      "description": "ყურის გარშემო დასადები ყურსასმენი აქტიური ხმაურის ჩახშობით (ANC), 40 საათი მუშაობა ANC რეჟიმში, სწრაფი დამუხტვა."
+    },
+    {
+      "sku": "EL-SONY-XM5",
+      "title": "Sony WH-1000XM5 პრემიუმ ყურსასმენი",
+      "brand": "Sony",
+      "category": "audio",
+      "tags": ["ყურსასმენი", "უსადენო", "anc", "ხმაურის ჩახშობა", "პრემიუმ", "headphones"],
+      "price": 899,
+      "stock": 3,
+      "delivery_days": 1,
+      "rating": 4.9,
+      "warranty_months": 24,
+      "description": "ფლაგმანი ყურსასმენი საუკეთესო ხმაურის ჩახშობით, 30 საათი მუშაობა, რვა მიკროფონი."
+    },
+    {
+      "sku": "EL-XIAOMI-BUDS4",
+      "title": "Xiaomi Redmi Buds 4 Lite ყურში ჩასადები",
+      "brand": "Xiaomi",
+      "category": "audio",
+      "tags": ["ყურსასმენი", "უსადენო", "earbuds", "ყურში ჩასადები"],
+      "price": 59,
+      "stock": 30,
+      "delivery_days": 1,
+      "rating": 4.2,
+      "warranty_months": 12,
+      "description": "მსუბუქი ყურში ჩასადები ყურსასმენი, 20 საათი ქეისთან ერთად, IP54 დაცვა."
+    },
+    {
+      "sku": "EL-JBL-GO4",
+      "title": "JBL Go 4 პორტატული დინამიკი",
+      "brand": "JBL",
+      "category": "audio",
+      "tags": ["დინამიკი", "speaker", "bluetooth", "პორტატული"],
+      "price": 119,
+      "stock": 15,
+      "delivery_days": 1,
+      "rating": 4.6,
+      "warranty_months": 12,
+      "description": "ჯიბის ზომის წყალგაუმტარი დინამიკი, 7 საათი მუშაობა."
+    },
+    {
+      "sku": "EL-ANKER-PB20",
+      "title": "Anker PowerCore 20000 mAh დამტენი",
+      "brand": "Anker",
+      "category": "accessories",
+      "tags": ["დამტენი", "powerbank", "პაუერბანკი"],
+      "price": 99,
+      "stock": 20,
+      "delivery_days": 1,
+      "rating": 4.7,
+      "warranty_months": 18,
+      "description": "20000 mAh გარე აკუმულატორი ორი USB პორტით და სწრაფი დამუხტვით."
+    },
+    {
+      "sku": "EL-PHILIPS-KETTLE",
+      "title": "Philips HD9350 ელექტრო ჩაიდანი",
+      "brand": "Philips",
+      "category": "home",
+      "tags": ["ჩაიდანი", "სამზარეულო", "kettle"],
+      "price": 129,
+      "stock": 9,
+      "delivery_days": 2,
+      "rating": 4.5,
+      "warranty_months": 24,
+      "description": "1.7 ლიტრიანი უჟანგავი ფოლადის ჩაიდანი, 2200 ვტ, ავტომატური გამორთვა."
+    }
+  ]
+}

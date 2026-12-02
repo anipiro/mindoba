@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ka">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>მინდობა</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Georgian:wght@400;500;600;700&family=Noto+Sans:wght@400;500;600;700&family=Noto+Serif+Georgian:wght@500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">მ</span>
+      <div>
+        <h1>მინდობა</h1>
+        <p>აგენტი ყიდულობს თქვენი მინდობილობის ფარგლებში. ზღვარს მიღმა თქვენ წყვეტთ.</p>
+      </div>
+    </div>
+    <div class="masthead-notes">
+      <span class="note" id="model-note"></span>
+      <span class="note note-sandbox">სატესტო გარემო: ნამდვილი ფული არ იხარჯება</span>
+    </div>
+  </header>
+
+  <main class="desk">
+    <section class="column" aria-labelledby="mandate-heading">
+      <article class="document" id="mandate"></article>
+    </section>
+
+    <section class="column column-talk" aria-labelledby="talk-heading">
+      <h2 id="talk-heading" class="column-title">აგენტთან საუბარი</h2>
+      <div class="talk" id="talk" aria-live="polite"></div>
+      <div id="approval"></div>
+      <form class="composer" id="composer">
+        <label class="visually-hidden" for="message">შეტყობინება აგენტს</label>
+        <textarea id="message" rows="2" placeholder="ჯერ ხელი მოაწერეთ მინდობილობას" disabled></textarea>
+        <button type="submit" id="send" disabled>გავუგზავნო აგენტს</button>
+      </form>
+    </section>
+
+    <section class="column panel" aria-label="კონტროლის ჟურნალი და გადახდები">
+      <div class="tabs" role="tablist">
+        <button role="tab" id="tab-audit" aria-selected="true" aria-controls="panel-audit">ჟურნალი</button>
+        <button role="tab" id="tab-money" aria-selected="false" aria-controls="panel-money">გადახდები</button>
+      </div>
+      <div role="tabpanel" id="panel-audit" aria-labelledby="tab-audit"></div>
+      <div role="tabpanel" id="panel-money" aria-labelledby="tab-money" hidden></div>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
