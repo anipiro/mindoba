@@ -428,7 +428,9 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
   app.get('/admin/state', () => ({
     merchant_id: merchantId,
     name: catalog.name,
+    name_en: catalog.name_en,
     city: catalog.city,
+    city_en: catalog.city_en,
     solana_address: solanaAddress,
     orders: [...orders.values()].map(orderView).reverse(),
   }));

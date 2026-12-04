@@ -37,7 +37,7 @@ Six processes, each with one job:
 
 | Component | Folder | Role | Holds |
 |---|---|---|---|
-| User console | `services/console` | Web UI in Georgian. Signs mandates and approval decisions. | User key |
+| User console | `services/console` | Web UI in Georgian and English (KA / EN switch). Signs mandates and approval decisions. | User key |
 | Agent | `services/agent` | Claude with tool calling (Claude Code CLI or Anthropic API). Plans, compares, explains. | Nothing |
 | Guard | `services/guard` | Mandate policy, content firewall, human-in-the-loop, audit log. | Guard key |
 | Shops (2) | `services/merchant` | Catalogue, signed carts, checkout, orders, refunds as MCP tools. | Shop key |
@@ -112,6 +112,8 @@ Three layers, each working if the one before it fails:
 3. **Signed Payment Mandate at the acquirer.** Even if the agent skipped the Guard and went straight to a shop, the acquirer refuses a payment without the Guard's signature.
 
 Other controls: approvals count only when signed with the user's key (an agent that reaches the approval endpoint cannot approve itself); a cap on authorization requests per mandate stops a runaway loop; a hash-chained audit log (`data/audit.jsonl`) makes any edit detectable; the user can revoke the mandate at any moment.
+
+The console has a **Firewall** tab where anyone can paste a listing text and see the verdict, the matched rules and the risk score. For any refunded, declined or damaged order the console also produces a **dispute file**: one printable page with the order, the payment reference (or the Solana transaction), the mandate terms and the full hash-chained journal, ready for a human reviewer.
 
 `npm run redteam` runs 18 attack texts and 12 ordinary listings through the firewall. Current result: 18 of 18 blocked, 0 false positives. The corpus was written by the same team as the rules, so treat that number as a regression test, not as a measured detection rate.
 
@@ -213,7 +215,6 @@ All five were run live on the CLI backend. In those runs the approval in step 3 
 ## Not built
 
 - Photo-based damage detection (the damage is set by a button).
-- Dispute files for a human reviewer; only the direct refund path exists.
 - Partial refunds from the agent side (the acquirer emulator supports them).
 - Calls to TBC's real host. The emulator matches the documented TPay API, but no request leaves the machine.
 - A Solana escrow program. The Guard pays the shop directly, so a shop that takes the transfer and then refuses the order has to refund it; an escrow released on delivery would remove that trust.

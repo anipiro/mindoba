@@ -1,7 +1,9 @@
 {
   "id": "iafi-teqnika",
   "name": "იაფი ტექნიკა",
+  "name_en": "Iafi Teknika",
   "city": "ქუთაისი",
+  "city_en": "Kutaisi",
   "delivery_fee": 8,
   "free_delivery_from": 300,
   "products": [

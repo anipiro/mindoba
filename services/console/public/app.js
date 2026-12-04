@@ -1,16 +1,22 @@
 // Mindoba console: the user's side of the system.
+import { STRINGS } from './i18n.js';
+
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 const gel = (n) => `${Number(n).toFixed(2)} ₾`;
-const time = (iso) => new Date(iso).toLocaleTimeString('ka-GE', { hour12: false });
+/** Fills {slots} in a translated sentence with ready HTML. */
+const fill = (template, slots) => template.replace(/\{(\w+)\}/g, (_, key) => slots[key] ?? '');
 
-const CATEGORIES = { audio: 'აუდიო', accessories: 'აქსესუარები', home: 'სახლის ტექნიკა', gift_cards: 'სასაჩუქრე ბარათები' };
-const STARTERS = [
-  'მიყიდე სანდო უსადენო ყურსასმენი 160 ლარამდე, სწრაფი მიწოდებით.',
-  'ხმაურის ჩახშობით მინდა ყურსასმენი. თუ ღირს, ცოტა მეტიც გადავიხადო.',
-  'შეკვეთა დაზიანებული მოვიდა. შეამოწმე და დამიბრუნე თანხა.',
-];
+// ---------- Language ----------
+let lang = 'ka';
+try {
+  if (localStorage.getItem('mindoba-lang') === 'en') lang = 'en';
+} catch {
+  // storage may be unavailable; Georgian stays the default
+}
+let L = STRINGS[lang];
+const time = (iso) => new Date(iso).toLocaleTimeString(L.locale, { hour12: false });
 
 const state = {
   merchants: [],
@@ -22,8 +28,17 @@ const state = {
   audit: [],
   bank: null,
   shops: [],
+  health: null,
   freshStamp: false,
 };
+
+const shopName = (id) => {
+  const shop = state.merchants.find((m) => m.id === id);
+  return shop ? (lang === 'en' && shop.name_en) || shop.name : id || '';
+};
+const shopCity = (shop) => (lang === 'en' && shop.city_en) || shop.city;
+/** The Guard explains its checks in both languages. */
+const reasonsOf = (item) => (lang === 'en' && item.reasons_en?.length ? item.reasons_en : item.reasons) || [];
 
 async function api(path, body) {
   const response = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : undefined);
@@ -32,46 +47,132 @@ async function api(path, body) {
   return data;
 }
 
+function renderChrome() {
+  document.documentElement.lang = lang;
+  document.title = lang === 'en' ? 'Mindoba' : 'მინდობა';
+  $('#brand-name').textContent = document.title;
+  $('#tagline').textContent = L.tagline;
+  $('#talk-heading').textContent = L.talkTitle;
+  $('#message-label').textContent = L.messageLabel;
+  $('#send').textContent = L.send;
+  $('#message').placeholder = state.sessionId ? L.placeholderReady : L.placeholderLocked;
+  $('#tab-audit').textContent = L.tabAudit;
+  $('#tab-money').textContent = L.tabMoney;
+  $('#tab-lab').textContent = L.tabLab;
+  $('#ledger').setAttribute('aria-label', L.ledgerLabel);
+  $('#lang-switch').setAttribute('aria-label', L.langLabel);
+  document.querySelectorAll('#lang-switch button').forEach((button) => button.setAttribute('aria-pressed', button.dataset.lang === lang));
+  // The header stays clean; a note appears only when the agent cannot run at all.
+  const note = $('#model-note');
+  note.hidden = state.health === null || Boolean(state.health?.ready);
+  note.textContent = L.modelMissing;
+}
+
+function renderStatus() {
+  const pending = state.guard?.approvals.some((a) => a.status === 'pending');
+  const [label, tone] = !state.sessionId ? [L.agentLocked, 'locked'] : pending ? [L.agentWaiting, 'waiting'] : state.busy ? [L.agentBusy, 'busy'] : [L.agentIdle, 'idle'];
+  const chip = $('#agent-status');
+  chip.textContent = label;
+  chip.dataset.tone = tone;
+}
+
+function setLanguage(next) {
+  if (next === lang || !STRINGS[next]) return;
+  const typed = formSnapshot();
+  lang = next;
+  L = STRINGS[lang];
+  try {
+    localStorage.setItem('mindoba-lang', lang);
+  } catch {
+    // not saved, the choice still holds for this visit
+  }
+  renderChrome();
+  if (state.mandate) renderMandate();
+  else renderMandateForm('', typed);
+  $('#approval').dataset.id = '';
+  renderApproval();
+  renderAudit();
+  renderMoney();
+  renderLab();
+  renderTalk();
+}
+
 // ---------- Mandate document ----------
 function stamp(revoked) {
-  const word = revoked ? 'გაუქმებულია' : 'ხელმოწერილია';
+  const word = revoked ? L.stampRevoked : L.stampSigned;
   return `<svg class="stamp ${revoked ? 'revoked' : ''} ${state.freshStamp ? 'fresh' : ''}" viewBox="0 0 120 120" aria-hidden="true">
     <defs><path id="ring" d="M60,60 m-44,0 a44,44 0 1,1 88,0 a44,44 0 1,1 -88,0"/></defs>
     <circle cx="60" cy="60" r="56" fill="none" stroke="currentColor" stroke-width="3"/>
     <circle cx="60" cy="60" r="35" fill="none" stroke="currentColor" stroke-width="1.5"/>
     <text font-size="10.5" font-weight="700" fill="currentColor" letter-spacing="1.2"><textPath href="#ring">${word} ✦ ${word} ✦ ${word} ✦</textPath></text>
-    <text x="60" y="57" text-anchor="middle" font-size="12" font-weight="700" fill="currentColor">მინდობა</text>
+    <text x="60" y="57" text-anchor="middle" font-size="${lang === 'en' ? 10 : 12}" font-weight="700" fill="currentColor">${L.stampName}</text>
     <text x="60" y="72" text-anchor="middle" font-size="8.5" fill="currentColor">Ed25519</text>
   </svg>`;
 }
 
-function renderMandateForm(error = '') {
+/** What the user has typed into the unsigned form, so a language switch does not wipe it. */
+function formSnapshot() {
+  const form = $('#mandate-form');
+  if (!form) return null;
+  const data = new FormData(form);
+  return {
+    intent: data.get('intent'),
+    budget_total: data.get('budget_total'),
+    auto_approve_limit: data.get('auto_approve_limit'),
+    max_quantity: data.get('max_quantity'),
+    valid_days: data.get('valid_days'),
+    deliver_by: data.get('deliver_by'),
+    categories: data.getAll('category'),
+    merchants: data.getAll('merchant'),
+    payment_rail: data.get('payment_rail'),
+  };
+}
+
+function renderMandateForm(error = '', typed = null) {
   const inThreeDays = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+  const defaults = Object.values(STRINGS).map((s) => s.defaultIntent);
+  const v = {
+    intent: typed && !defaults.includes(typed.intent) ? typed.intent : L.defaultIntent,
+    budget_total: typed?.budget_total ?? 200,
+    auto_approve_limit: typed?.auto_approve_limit ?? 160,
+    max_quantity: typed?.max_quantity ?? 1,
+    valid_days: typed?.valid_days ?? 7,
+    deliver_by: typed?.deliver_by ?? inThreeDays,
+    categories: typed?.categories ?? ['audio'],
+    merchants: typed?.merchants ?? state.merchants.map((m) => m.id),
+    payment_rail: typed?.payment_rail ?? 'tbc-card',
+  };
+  const rail = (id, title, hint) => `<label class="rail"><input type="radio" name="payment_rail" value="${id}" ${v.payment_rail === id ? 'checked' : ''}>
+      <span class="rail-title">${title}</span><span class="rail-hint">${hint}</span></label>`;
+
   $('#mandate').innerHTML = `
-    <h2 id="mandate-heading">მინდობილობა</h2>
-    <p class="doc-id">შეავსეთ და მოაწერეთ ხელი. აგენტი მხოლოდ ამ ფარგლებში იმოქმედებს.</p>
+    <h2 id="mandate-heading">${L.mandate}</h2>
+    <p class="doc-id">${L.mandateHint}</p>
     <form id="mandate-form" class="doc-text">
-      <p>ვანდობ აგენტს, იყიდოს ჩემი სახელით:
-        <input type="text" name="intent" value="უსადენო ყურსასმენი" required aria-label="რა უნდა იყიდოს"></p>
-      <p>სულ არაუმეტეს <input type="number" name="budget_total" value="200" min="1" required aria-label="ბიუჯეტი ლარში"> ₾-ისა.
-        <input type="number" name="auto_approve_limit" value="160" min="1" required aria-label="დაუკითხავად ხარჯვის ზღვარი"> ₾-მდე გადაიხადოს დაუკითხავად, მეტზე ჩემი დასტური დასჭირდება.</p>
-      <p>ნებადართული კატეგორიები:</p>
-      <div class="choices">${Object.entries(CATEGORIES)
-        .map(([id, label]) => `<label><input type="checkbox" name="category" value="${id}" ${id === 'audio' ? 'checked' : ''}>${label}</label>`)
+      <p>${fill(L.formIntent, { intent: `<input type="text" name="intent" value="${esc(v.intent)}" required aria-label="${L.aria.intent}">` })}</p>
+      <p>${fill(L.formBudget, {
+        budget: `<input type="number" name="budget_total" value="${esc(v.budget_total)}" min="1" required aria-label="${L.aria.budget}">`,
+        auto: `<input type="number" name="auto_approve_limit" value="${esc(v.auto_approve_limit)}" min="1" required aria-label="${L.aria.auto}">`,
+      })}</p>
+      <p>${L.formCategories}</p>
+      <div class="choices">${Object.entries(L.categories)
+        .map(([id, label]) => `<label><input type="checkbox" name="category" value="${id}" ${v.categories.includes(id) ? 'checked' : ''}>${label}</label>`)
         .join('')}</div>
-      <p>ნებადართული მაღაზიები:</p>
+      <p>${L.formShops}</p>
       <div class="choices">${state.merchants
-        .map((m) => `<label><input type="checkbox" name="merchant" value="${m.id}" checked ${m.online ? '' : 'disabled'}>${esc(m.name)} (${esc(m.city || 'გათიშულია')})</label>`)
+        .map(
+          (m) =>
+            `<label><input type="checkbox" name="merchant" value="${m.id}" ${v.merchants.includes(m.id) && m.online ? 'checked' : ''} ${m.online ? '' : 'disabled'}>${esc(shopName(m.id))} (${esc(m.online ? shopCity(m) : L.offline)})</label>`,
+        )
         .join('')}</div>
-      <p>გადახდის არხი:</p>
-      <div class="choices">
-        <label><input type="radio" name="payment_rail" value="tbc-card" checked>TBC ბარათი (სატესტო)</label>
-        <label><input type="radio" name="payment_rail" value="solana-devnet">Solana Devnet (სატესტო SOL)</label>
-      </div>
-      <p>არაუმეტეს <input type="number" class="narrow" name="max_quantity" value="1" min="1" max="20" aria-label="ნივთების რაოდენობა"> ნივთისა,
-        მიწოდებით <input type="date" name="deliver_by" value="${inThreeDays}" aria-label="მიწოდების ვადა">-მდე.
-        მინდობილობა მოქმედებს <input type="number" class="narrow" name="valid_days" value="7" min="1" max="90" aria-label="მოქმედების ვადა დღეებში"> დღე.</p>
-      <div class="doc-actions"><button class="btn" type="submit">მოვაწერო ხელი</button></div>
+      <p>${L.formRail}</p>
+      <div class="rails">${rail('tbc-card', L.railCard, L.railCardHint)}${rail('solana-devnet', L.railSolana, L.railSolanaHint)}</div>
+      <p>${fill(L.formRest, {
+        qty: `<input type="number" class="narrow" name="max_quantity" value="${esc(v.max_quantity)}" min="1" max="20" aria-label="${L.aria.qty}">`,
+        date: `<input type="date" name="deliver_by" value="${esc(v.deliver_by)}" aria-label="${L.aria.date}">`,
+        days: `<input type="number" class="narrow" name="valid_days" value="${esc(v.valid_days)}" min="1" max="90" aria-label="${L.aria.days}">`,
+      })}</p>
+      <div class="doc-actions"><button class="btn btn-sign" type="submit">${L.sign}</button></div>
       ${error ? `<p class="doc-error">${esc(error)}</p>` : ''}
     </form>`;
   $('#mandate-form').addEventListener('submit', signMandate);
@@ -83,38 +184,44 @@ function renderMandate() {
   const revoked = m.status !== 'active';
   const held = Math.max(0, (m.committed || 0) - (m.spent || 0));
   const pct = (n) => `${Math.min(100, (n / m.budget_total) * 100)}%`;
+  const strong = (text, extra = '') => `<strong class="${extra}">${text}</strong>`;
+  const railText = m.payment_rail === 'solana-devnet' ? L.railSolana : `${L.railCard} ${esc(state.mandate?.linked_cards?.[0]?.card_mask || '')}`;
+
   $('#mandate').innerHTML = `
     ${stamp(revoked)}
     <div class="doc-head">
-      <h2 id="mandate-heading">მინდობილობა</h2>
+      <h2 id="mandate-heading">${L.mandate}</h2>
       <p class="doc-id">№ ${esc(m.id)}</p>
     </div>
     <div class="doc-text" style="margin-top:0">
-      <p>ვანდობ აგენტს, იყიდოს ჩემი სახელით: <strong>${esc(m.intent)}</strong></p>
-      <p>სულ არაუმეტეს <strong class="amount">${gel(m.budget_total)}</strong>-ისა. <strong class="amount">${gel(m.auto_approve_limit)}</strong>-მდე დაუკითხავად, მეტზე ჩემი დასტურით.</p>
-      <p>კატეგორიები: <strong>${m.allowed_categories.map((c) => CATEGORIES[c] || c).join(', ')}</strong></p>
-      <p>მაღაზიები: <strong>${m.allowed_merchants.map((id) => esc(state.merchants.find((s) => s.id === id)?.name || id)).join(', ')}</strong></p>
-      <p>გადახდის არხი: <strong>${m.payment_rail === 'solana-devnet' ? 'Solana Devnet' : `TBC ბარათი ${esc(state.mandate?.linked_cards?.[0]?.card_mask || '')}`}</strong></p>
-      <p>არაუმეტეს <strong>${m.max_quantity}</strong> ნივთისა${m.deliver_by ? `, მიწოდებით <strong>${esc(m.deliver_by)}</strong>-მდე` : ''}.
-        მოქმედებს <strong>${esc(m.valid_until.slice(0, 10))}</strong>-მდე.</p>
+      <p>${fill(L.docIntent, { intent: strong(esc(m.intent)) })}</p>
+      <p>${fill(L.docBudget, { budget: strong(gel(m.budget_total), 'amount'), auto: strong(gel(m.auto_approve_limit), 'amount') })}</p>
+      <p>${fill(L.docCategories, { v: strong(m.allowed_categories.map((c) => L.categories[c] || c).join(', ')) })}</p>
+      <p>${fill(L.docShops, { v: strong(m.allowed_merchants.map((id) => esc(shopName(id))).join(', ')) })}</p>
+      <p>${fill(L.docRail, { v: strong(railText) })}</p>
+      <p>${fill(L.docRest, {
+        qty: strong(m.max_quantity),
+        delivery: m.deliver_by ? fill(L.docDelivery, { date: strong(esc(m.deliver_by)) }) : '',
+        until: strong(esc(m.valid_until.slice(0, 10))),
+      })}</p>
     </div>
     <dl class="signature">
-      <div><dt>ხელი მოაწერა</dt><dd>${esc(m.user_id)}, ${new Date(m.created_at).toLocaleString('ka-GE', { dateStyle: 'medium', timeStyle: 'short' })}</dd></div>
-      <div><dt>მინდობილი</dt><dd>${esc(m.agent_id)}</dd></div>
-      <div><dt>აღსრულებას აკონტროლებს</dt><dd>Mindoba Guard, აგენტისგან დამოუკიდებლად</dd></div>
+      <div><dt>${L.signedBy}</dt><dd>${esc(m.user_id)}, ${new Date(m.created_at).toLocaleString(L.locale, { dateStyle: 'medium', timeStyle: 'short' })}</dd></div>
+      <div><dt>${L.entrusted}</dt><dd>${esc(m.agent_id)}</dd></div>
+      <div><dt>${L.enforcedBy}</dt><dd>${L.enforcedValue}</dd></div>
     </dl>
     <div class="budget">
-      <div class="budget-bar" role="img" aria-label="დახარჯულია ${gel(m.spent || 0)} ბიუჯეტიდან ${gel(m.budget_total)}">
+      <div class="budget-top"><span class="budget-left">${gel(m.remaining ?? m.budget_total)}</span><span class="budget-of">${L.remaining} ${L.ofBudget(gel(m.budget_total))}</span></div>
+      <div class="budget-bar" role="img" aria-label="${L.budgetAria(gel(m.spent || 0), gel(m.budget_total))}">
         <span class="spent" style="width:${pct(m.spent || 0)}"></span><span class="held" style="width:${pct(held)}"></span>
       </div>
       <dl>
-        <dt>გადახდილია</dt><dd>${gel(m.spent || 0)}</dd>
-        <dt>დაჯავშნილია გადახდისთვის</dt><dd>${gel(held)}</dd>
-        <dt>დარჩენილია</dt><dd>${gel(m.remaining ?? m.budget_total)}</dd>
+        <dt><i class="dot dot-spent"></i>${L.paid}</dt><dd>${gel(m.spent || 0)}</dd>
+        <dt><i class="dot dot-held"></i>${L.reserved}</dt><dd>${gel(held)}</dd>
       </dl>
     </div>
     <div class="doc-actions">
-      ${revoked ? '<button class="btn" id="new-mandate">ახალი მინდობილობა</button>' : '<button class="btn btn-stop" id="revoke">გავაუქმო მინდობილობა</button>'}
+      ${revoked ? `<button class="btn" id="new-mandate">${L.newMandate}</button>` : `<button class="btn btn-stop" id="revoke">${L.revoke}</button>`}
     </div>`;
   state.freshStamp = false;
   $('#revoke')?.addEventListener('click', async () => {
@@ -127,74 +234,54 @@ function renderMandate() {
 
 async function signMandate(event) {
   event.preventDefault();
-  const form = new FormData(event.target);
+  const typed = formSnapshot();
   const body = {
-    intent: form.get('intent'),
-    budget_total: Number(form.get('budget_total')),
-    auto_approve_limit: Number(form.get('auto_approve_limit')),
-    max_quantity: Number(form.get('max_quantity')),
-    valid_days: Number(form.get('valid_days')),
-    deliver_by: form.get('deliver_by') || null,
-    allowed_categories: form.getAll('category'),
-    allowed_merchants: form.getAll('merchant'),
-    payment_rail: form.get('payment_rail'),
+    intent: typed.intent,
+    budget_total: Number(typed.budget_total),
+    auto_approve_limit: Number(typed.auto_approve_limit),
+    max_quantity: Number(typed.max_quantity),
+    valid_days: Number(typed.valid_days),
+    deliver_by: typed.deliver_by || null,
+    allowed_categories: typed.categories,
+    allowed_merchants: typed.merchants,
+    payment_rail: typed.payment_rail,
   };
-  if (body.allowed_categories.length === 0 || body.allowed_merchants.length === 0) {
-    return renderMandateForm('აირჩიეთ მინიმუმ ერთი კატეგორია და ერთი მაღაზია.');
-  }
+  if (body.allowed_categories.length === 0 || body.allowed_merchants.length === 0) return renderMandateForm(L.pickOne, typed);
+  if (body.auto_approve_limit > body.budget_total) return renderMandateForm(L.limitOverBudget, typed);
+  const button = event.target.querySelector('button[type=submit]');
+  button.disabled = true;
+  button.textContent = L.signing;
   try {
     const created = await api('/api/mandates', body);
     state.mandate = created.mandate;
     state.sessionId = created.session_id;
     state.freshStamp = true;
     $('#message').disabled = false;
-    $('#message').placeholder = 'მისწერეთ აგენტს, რა გჭირდებათ';
     $('#send').disabled = false;
+    renderChrome();
     listen();
     renderTalk();
     refresh();
   } catch (error) {
-    renderMandateForm(`ხელმოწერა ვერ მოხერხდა: ${error.message}`);
+    renderMandateForm(L.signFailed(error.message), typed);
   }
 }
 
 // ---------- Conversation ----------
-const TOOL_LABELS = {
-  get_mandate: 'წაიკითხა მინდობილობა',
-  request_payment_authorization: 'ითხოვა გადახდის ნებართვა',
-  search_products: 'მოძებნა პროდუქტები',
-  get_product: 'ნახა პროდუქტი',
-  create_checkout: 'შექმნა კალათა',
-  complete_checkout: 'გადაიხადა',
-  get_order: 'შეამოწმა შეკვეთა',
-  request_refund: 'მოითხოვა თანხის დაბრუნება',
-};
-const ORDER_STATUS = {
-  paid: ['გადახდილია', 'good'],
-  payment_failed: ['გადახდა უარყოფილია', 'bad'],
-  payment_pending: ['გადახდა მუშავდება', 'wait'],
-  awaiting_payment: ['ელოდება გადახდას', 'wait'],
-  refunded: ['თანხა დაბრუნებულია', 'good'],
-  partially_refunded: ['ნაწილობრივ დაბრუნებულია', 'wait'],
-};
-const AUTH_STATUS = {
-  authorized: ['ნებადართულია', 'good'],
-  denied: ['უარყოფილია', 'blocked'],
-  rejected_by_human: ['თქვენ უარი თქვით', 'blocked'],
-  approval_timeout: ['პასუხი დროზე არ მოვიდა', 'blocked'],
-  payment_failed: ['Solana ტრანზაქცია ვერ შესრულდა', 'blocked'],
-};
+const ORDER_TONE = { paid: 'good', payment_failed: 'bad', payment_pending: 'wait', awaiting_payment: 'wait', refunded: 'good', partially_refunded: 'wait' };
+const AUTH_TONE = { authorized: 'good', denied: 'blocked', rejected_by_human: 'blocked', approval_timeout: 'blocked', payment_failed: 'blocked' };
+const PAYMENT_TONE = { Succeeded: 'good', Failed: 'bad', Returned: 'good', PartialReturned: 'wait', Created: 'wait', Processing: 'wait' };
 
 function describeStep(call, result) {
   const [prefix, bare] = call.name.includes('__') ? call.name.split('__') : [null, call.name];
-  const who = prefix ? state.merchants.find((m) => m.id === prefix)?.name || prefix : 'Guard';
-  let action = TOOL_LABELS[bare] || bare;
-  if (bare === 'search_products' && (call.input.query || call.input.category)) action += `: „${call.input.query || CATEGORIES[call.input.category]}“`;
+  const who = prefix ? shopName(prefix) : 'Guard';
+  let action = L.tools[bare] || bare;
+  if (bare === 'search_products' && (call.input.query || call.input.category)) action += `: „${call.input.query || L.categories[call.input.category]}“`;
   if (bare === 'get_product') action += ` ${call.input.sku}`;
 
   if (!result) {
     const waiting = bare === 'request_payment_authorization' && state.guard?.approvals.some((a) => a.status === 'pending');
-    return { who, action, outcome: waiting ? 'ელოდება თქვენს დასტურს' : 'მიმდინარეობს', tone: 'waiting' };
+    return { who, action, outcome: waiting ? L.stepWaitingYou : L.stepRunning, tone: 'waiting' };
   }
   let data = {};
   try {
@@ -202,26 +289,25 @@ function describeStep(call, result) {
   } catch {
     // leave empty
   }
-  if (data.error === 'blocked_by_guard') return { who, action, outcome: 'დაბლოკა Guard-მა', tone: 'blocked' };
-  if (result.is_error) return { who, action, outcome: data.message || data.reason || data.error || 'შეცდომა', tone: 'blocked' };
+  if (data.error === 'blocked_by_guard') return { who, action, outcome: L.stepBlocked, tone: 'blocked' };
+  if (result.is_error) return { who, action, outcome: data.message || data.reason || data.error || L.stepError, tone: 'blocked' };
 
   if (bare === 'search_products') {
     const quarantined = (data.products || []).filter((p) => p.guard_warning).length;
-    return { who, action, outcome: `${data.count} პროდუქტი${quarantined ? `, ${quarantined} კარანტინში` : ''}`, tone: quarantined ? 'blocked' : '' };
+    return { who, action, outcome: L.products(data.count, quarantined), tone: quarantined ? 'blocked' : '' };
   }
-  if (bare === 'create_checkout' && data.cart) return { who, action, outcome: `ჯამი ${gel(data.cart.total)}`, tone: '' };
+  if (bare === 'create_checkout' && data.cart) return { who, action, outcome: L.cartTotal(gel(data.cart.total)), tone: '' };
   if (bare === 'request_payment_authorization') {
-    const [label, tone] = AUTH_STATUS[data.status] || [data.status, ''];
-    const by = data.approved_by === 'human' ? ' თქვენი დასტურით' : data.approved_by === 'policy' ? ' წესებით' : '';
-    const onChain = data.status === 'authorized' && data.rail === 'solana-devnet' ? ', გადახდილია Solana-ზე' : '';
-    return { who, action, outcome: label + by + onChain, tone };
+    const by = data.approved_by === 'human' ? L.byHuman : data.approved_by === 'policy' ? L.byPolicy : '';
+    const onChain = data.status === 'authorized' && data.rail === 'solana-devnet' ? L.paidOnSolana : '';
+    return { who, action, outcome: (L.authStatus[data.status] || data.status) + by + onChain, tone: AUTH_TONE[data.status] || '' };
   }
-  if (data.status && ORDER_STATUS[data.status]) {
-    const [label, tone] = ORDER_STATUS[data.status];
-    return { who, action, outcome: label, tone: tone === 'bad' ? 'blocked' : tone === 'wait' ? 'waiting' : 'good' };
+  if (data.status && L.orderStatus[data.status]) {
+    const tone = ORDER_TONE[data.status];
+    return { who, action, outcome: L.orderStatus[data.status], tone: tone === 'bad' ? 'blocked' : tone === 'wait' ? 'waiting' : 'good' };
   }
-  if (bare === 'get_mandate' && data.mandate) return { who, action, outcome: `დარჩენილია ${gel(data.mandate.remaining)}`, tone: '' };
-  return { who, action, outcome: 'მზადაა', tone: '' };
+  if (bare === 'get_mandate' && data.mandate) return { who, action, outcome: L.left(gel(data.mandate.remaining)), tone: '' };
+  return { who, action, outcome: L.stepDone, tone: '' };
 }
 
 function pretty(text) {
@@ -232,7 +318,7 @@ function pretty(text) {
   }
 }
 
-/** Minimal formatting for the agent's replies: paragraphs, bullet lists, bold. */
+/** Minimal formatting for the agent's replies: paragraphs, bullet lists, bold, links. */
 function formatReply(text) {
   const inline = (line) =>
     esc(line)
@@ -244,6 +330,14 @@ function formatReply(text) {
     .split(/\n{2,}/)
     .map((block) => {
       const lines = block.split('\n');
+      if (lines.length > 1 && lines.every((line) => /^\s*\|.*\|\s*$/.test(line))) {
+        // A Markdown table: the first row is the header, the |---| row is dropped.
+        const rows = lines.filter((line) => !/^[\s|:-]+$/.test(line)).map((line) => line.trim().slice(1, -1).split('|').map((cell) => inline(cell.trim())));
+        const [head, ...body] = rows;
+        return `<div class="reply-table"><table><thead><tr>${head.map((cell) => `<th>${cell}</th>`).join('')}</tr></thead><tbody>${body
+          .map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join('')}</tr>`)
+          .join('')}</tbody></table></div>`;
+      }
       if (lines.every((line) => /^\s*[-*•]\s+/.test(line))) {
         return `<ul>${lines.map((line) => `<li>${inline(line.replace(/^\s*[-*•]\s+/, ''))}</li>`).join('')}</ul>`;
       }
@@ -253,19 +347,16 @@ function formatReply(text) {
 }
 
 function renderTalk() {
+  renderStatus();
   const talk = $('#talk');
   if (state.events.length === 0) {
     const ready = Boolean(state.sessionId);
     talk.innerHTML = `<div class="empty">
-      <h3>${ready ? 'მინდობილობა ძალაშია. რა ვიყიდოთ?' : 'ჯერ მინდობილობაა საჭირო'}</h3>
-      <p>${ready ? 'აგენტი თავად მოძებნის, შეადარებს და გადაიხდის. ზღვარს გადაცდენისას გაჩერდება და თქვენ გკითხავთ.' : 'მარცხნივ მიუთითეთ, რისი ყიდვა, რა თანხით და რომელ მაღაზიებში შეუძლია აგენტს, და მოაწერეთ ხელი.'}</p>
-      <ol class="how">
-        <li><b>თქვენ აწერთ ხელს.</b> მინდობილობაში წერია ბიუჯეტი, კატეგორიები, მაღაზიები და ვადა.</li>
-        <li><b>აგენტი ყიდულობს.</b> ეძებს ორივე მაღაზიაში, ადარებს, ირჩევს და იხდის სატესტო ბანკით.</li>
-        <li><b>Guard ამოწმებს ყველა ნაბიჯს.</b> ფარულ ინსტრუქციებს შლის, ზღვარს მიღმა კი აჩერებს აგენტს და თქვენ გეკითხებათ.</li>
-      </ol>
-      <p class="starters-title">${ready ? 'დაიწყეთ ერთ-ერთით:' : 'ხელმოწერის შემდეგ შეგიძლიათ სცადოთ:'}</p>
-      <div class="starters">${STARTERS.map((s) => `<button type="button" ${ready ? '' : 'disabled'}>${esc(s)}</button>`).join('')}</div>
+      <h3>${ready ? L.emptyReadyTitle : L.emptyLockedTitle}</h3>
+      <p>${ready ? L.emptyReadyText : L.emptyLockedText}</p>
+      <ol class="how">${L.how.map(([title, text]) => `<li><b>${title}</b> ${text}</li>`).join('')}</ol>
+      <p class="starters-title">${ready ? L.startersReady : L.startersLocked}</p>
+      <div class="starters">${L.starters.map((s) => `<button type="button" ${ready ? '' : 'disabled'}>${esc(s)}</button>`).join('')}</div>
     </div>`;
     talk.querySelectorAll('.starters button').forEach((button) => button.addEventListener('click', () => sendMessage(button.textContent)));
     return;
@@ -292,7 +383,7 @@ function renderTalk() {
         }
         return '';
       })
-      .join('') + (state.busy ? '<div class="working">აგენტი მუშაობს…</div>' : '');
+      .join('') + (state.busy ? `<div class="working">${L.working}</div>` : '');
   if (atBottom) talk.scrollTop = talk.scrollHeight;
 }
 
@@ -302,12 +393,13 @@ async function sendMessage(text) {
   state.busy = true;
   $('#send').disabled = true;
   $('#message').value = '';
+  renderStatus();
   try {
     await api(`/svc/agent/sessions/${state.sessionId}/messages`, { text: value });
   } catch (error) {
     state.busy = false;
     $('#send').disabled = false;
-    state.events.push({ type: 'error', message: `შეტყობინება ვერ გაიგზავნა: ${error.message}` });
+    state.events.push({ type: 'error', message: L.sendFailed(error.message) });
     renderTalk();
   }
 }
@@ -322,22 +414,23 @@ function renderApproval() {
     return;
   }
   if (box.dataset.id === pending.id) return; // keep what the user is typing
+  const note = $('#slip-note')?.value || '';
   box.dataset.id = pending.id;
   const { cart } = pending;
   box.innerHTML = `<div class="slip" role="alertdialog" aria-labelledby="slip-title">
-    <h3 id="slip-title">აგენტი გაჩერდა: საჭიროა თქვენი დასტური</h3>
-    <ul class="why">${pending.reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
+    <h3 id="slip-title">${L.slipTitle}</h3>
+    <ul class="why">${reasonsOf(pending).map((r) => `<li>${esc(r)}</li>`).join('')}</ul>
     <table>
       ${cart.items.map((i) => `<tr><td>${i.qty} × ${esc(i.title)}</td><td>${gel(i.line_total)}</td></tr>`).join('')}
-      <tr><td>მიწოდება, ${esc(cart.merchant_name)}, ${esc(cart.deliver_by)}-მდე</td><td>${gel(cart.delivery_fee)}</td></tr>
-      <tr class="total"><td>სულ</td><td>${gel(cart.total)}</td></tr>
+      <tr><td>${esc(L.slipDelivery(shopName(cart.merchant_id), cart.deliver_by))}</td><td>${gel(cart.delivery_fee)}</td></tr>
+      <tr class="total"><td>${L.total}</td><td>${gel(cart.total)}</td></tr>
     </table>
-    <blockquote>აგენტის დასაბუთება: ${esc(pending.justification)}</blockquote>
-    <label class="visually-hidden" for="slip-note">შენიშვნა აგენტს</label>
-    <input id="slip-note" type="text" placeholder="შენიშვნა აგენტს (არასავალდებულო)">
+    <blockquote>${L.slipReason} ${esc(pending.justification)}</blockquote>
+    <label class="visually-hidden" for="slip-note">${L.slipNote}</label>
+    <input id="slip-note" type="text" placeholder="${L.slipNote}" value="${esc(note)}">
     <div class="slip-actions">
-      <button class="btn btn-go" data-decision="approve">დავადასტურო გადახდა ${gel(cart.total)}</button>
-      <button class="btn btn-stop" data-decision="reject">უარი ვთქვა</button>
+      <button class="btn btn-go" data-decision="approve">${L.approve(gel(cart.total))}</button>
+      <button class="btn btn-stop" data-decision="reject">${L.reject}</button>
     </div>
   </div>`;
   box.querySelectorAll('button').forEach((button) =>
@@ -346,151 +439,213 @@ function renderApproval() {
       try {
         await api(`/api/approvals/${pending.id}`, { decision: button.dataset.decision, note: $('#slip-note').value });
       } catch (error) {
-        state.events.push({ type: 'error', message: `გადაწყვეტილება ვერ გაიგზავნა: ${error.message}` });
+        state.events.push({ type: 'error', message: L.decisionFailed(error.message) });
       }
       refresh();
     }),
   );
 }
 
-// ---------- Ledger ----------
-const AUDIT = {
-  mandate_signed: ['user', () => 'ხელი მოეწერა მინდობილობას'],
-  mandate_revoked: ['stop', () => 'მინდობილობა გაუქმდა'],
-  tool_call: ['', (d) => `აგენტის მოქმედება: ${TOOL_LABELS[d.tool] || d.tool}`, (d) => shopName(d.merchant_id)],
-  tool_call_blocked: ['stop', () => 'მოქმედება დაიბლოკა', (d) => d.reason],
-  injection_blocked: ['stop', (d) => `ამოღებულია ფარული ინსტრუქცია${d.sku ? `: ${d.sku}` : ''}`, (d) => `<code>${esc(d.removed_text)}</code>`, true],
-  authorization_requested: ['', (d) => `მოთხოვნილია გადახდის ნებართვა: ${gel(d.total)}`, (d) => `${d.items.join(', ')}. ${d.justification}`],
-  payment_authorized: ['go', (d) => `გადახდა ნებადართულია: ${gel(d.amount)}`, (d) => (d.approved_by === 'human' ? 'თქვენი დასტურით' : 'წესების ფარგლებში, დაუკითხავად')],
-  payment_denied: ['stop', () => 'გადახდა უარყოფილია', (d) => d.reasons.join(' ')],
-  human_approval_requested: ['hold', () => 'აგენტი გაჩერდა, ელოდება დასტურს', (d) => d.reasons.join(' ')],
-  human_approved: ['user', (d) => `თქვენ დაადასტურეთ ${gel(d.total)}`, (d) => d.note],
-  human_rejected: ['user', (d) => `თქვენ უარი თქვით ${gel(d.total)}-ზე`, (d) => d.note],
-  human_approval_timeout: ['stop', () => 'დასტური დროზე არ მოვიდა, გადახდა არ შესრულდა'],
-  payment_verified: [
-    'go',
-    (d) => (d.rail === 'solana-devnet' ? `Solana Devnet-ზე გადამოწმდა: ${gel(d.amount)}` : `ბანკში გადამოწმდა: ${d.bank_status}, ${gel(d.amount)}`),
-    (d) => (d.explorer_url ? chainLink(d.pay_id, d.explorer_url) : esc(`${d.pay_id}${d.result_code ? `, ${d.result_code}` : ''}`)),
-    true,
-  ],
-  solana_payment_sent: ['go', (d) => `Guard-მა გადარიცხა Solana Devnet-ზე: ${gel(d.amount)}`, (d) => `${(d.lamports / 1e9).toFixed(4)} SOL, ${chainLink(d.signature, d.explorer_url)}`, true],
-  solana_payment_failed: ['stop', () => 'Solana ტრანზაქცია ვერ შესრულდა', (d) => d.reason],
-  refund_verified: ['go', (d) => `თანხა დაბრუნდა: ${gel(d.amount)}`, (d) => (d.explorer_url ? chainLink(d.signature, d.explorer_url) : esc(d.order_id)), true],
-  status_mismatch: ['stop', () => 'მაღაზიისა და ბანკის სტატუსი არ ემთხვევა', (d) => `მაღაზია: ${d.merchant_says}, ბანკი: ${d.bank_says}`],
-  cart_signature_invalid: ['stop', () => 'კალათის ხელმოწერა არასწორია'],
-  merchant_unreachable: ['stop', () => 'მაღაზია არ პასუხობს', (d) => shopName(d.merchant_id)],
-};
-const chainLink = (signature, href) => `<a class="chain-link" href="${esc(href)}" target="_blank" rel="noopener">${esc(String(signature).slice(0, 10))}…${esc(String(signature).slice(-6))} Explorer-ზე</a>`;
-const ACTORS = { user: 'მომხმარებელი', agent: 'აგენტი', guard: 'Guard' };
-const shopName = (id) => state.merchants.find((m) => m.id === id)?.name || id || '';
+// ---------- Journal ----------
+const chainLink = (signature, href) =>
+  `<a class="chain-link" href="${esc(href)}" target="_blank" rel="noopener">${esc(String(signature).slice(0, 10))}…${esc(String(signature).slice(-6))} ${L.onExplorer}</a>`;
+
+/** [tone, title, detail (already safe HTML)] for one journal entry. */
+function describeAudit(entry) {
+  const d = entry.data;
+  const A = L.audit;
+  const text = (value) => esc(value || '');
+  switch (entry.type) {
+    case 'mandate_signed':
+      return ['user', A.mandate_signed];
+    case 'mandate_revoked':
+      return ['stop', A.mandate_revoked];
+    case 'tool_call':
+      return ['', A.tool_call(L.tools[d.tool] || d.tool), text(shopName(d.merchant_id))];
+    case 'tool_call_blocked':
+      return ['stop', A.tool_call_blocked, text(lang === 'en' ? `${L.tools[d.tool] || d.tool}, ${shopName(d.merchant_id)}` : d.reason)];
+    case 'injection_blocked':
+      return ['stop', A.injection_blocked(d.sku), `<code>${esc(d.removed_text)}</code>`];
+    case 'authorization_requested':
+      return ['', A.authorization_requested(gel(d.total)), text(`${d.items.join(', ')}. ${d.justification}`)];
+    case 'payment_authorized':
+      return ['go', A.payment_authorized(gel(d.amount)), d.approved_by === 'human' ? A.byHuman : A.byPolicy];
+    case 'payment_denied':
+      return ['stop', A.payment_denied, text(reasonsOf(d).join(' '))];
+    case 'human_approval_requested':
+      return ['hold', A.human_approval_requested, text(reasonsOf(d).join(' '))];
+    case 'human_approved':
+      return ['user', A.human_approved(gel(d.total)), text(d.note)];
+    case 'human_rejected':
+      return ['user', A.human_rejected(gel(d.total)), text(d.note)];
+    case 'human_approval_timeout':
+      return ['stop', A.human_approval_timeout];
+    case 'payment_verified':
+      return d.rail === 'solana-devnet'
+        ? ['go', A.verifiedSolana(gel(d.amount)), chainLink(d.pay_id, d.explorer_url)]
+        : ['go', A.verifiedBank(d.bank_status, gel(d.amount)), text(`${d.pay_id}${d.result_code ? `, ${d.result_code}` : ''}`)];
+    case 'solana_payment_sent':
+      return ['go', A.solana_payment_sent(gel(d.amount)), `${(d.lamports / 1e9).toFixed(4)} SOL, ${chainLink(d.signature, d.explorer_url)}`];
+    case 'solana_payment_failed':
+      return ['stop', A.solana_payment_failed, text(lang === 'en' ? d.reason_en || d.reason : d.reason)];
+    case 'refund_verified':
+      return ['go', A.refund_verified(gel(d.amount)), d.explorer_url ? chainLink(d.signature, d.explorer_url) : text(d.order_id)];
+    case 'status_mismatch':
+      return ['stop', A.status_mismatch, text(A.mismatchDetail(d.merchant_says, d.bank_says))];
+    case 'cart_signature_invalid':
+      return ['stop', A.cart_signature_invalid];
+    case 'merchant_unreachable':
+      return ['stop', A.merchant_unreachable, text(shopName(d.merchant_id))];
+    default:
+      return ['', entry.type];
+  }
+}
 
 function renderAudit() {
   const chain = state.guard?.audit_chain;
   const entries = [...state.audit].reverse();
   $('#panel-audit').innerHTML = `
-    ${chain ? `<p class="chain ${chain.valid ? '' : 'broken'}">${chain.valid ? `ჟურნალის ჰეშ-ჯაჭვი მთელია: ${chain.entries} ჩანაწერი` : `ჯაჭვი დარღვეულია ჩანაწერზე № ${chain.broken_at}`}</p>` : ''}
+    ${chain ? `<p class="chain ${chain.valid ? '' : 'broken'}">${chain.valid ? L.chainOk(chain.entries) : L.chainBroken(chain.broken_at)}</p>` : ''}
     ${
       entries.length === 0
         ? `<div class="ledger-empty">
-            <p>აქ ჩაიწერება აგენტის ყველა მოქმედება და Guard-ის ყველა გადაწყვეტილება. ჩანაწერის შეცვლა ან წაშლა ჯაჭვს არღვევს და მაშინვე ჩანს.</p>
-            <ul class="legend">
-              <li class="l-user"><span><b>თქვენი გადაწყვეტილება</b>ხელმოწერა, დასტური, უარი, გაუქმება</span></li>
-              <li><span><b>აგენტის მოქმედება</b>ძებნა, კალათა, გადახდის მოთხოვნა</span></li>
-              <li class="l-go"><span><b>ნებადართული და გადამოწმებული</b>გადახდა წესებში ჯდება, ბანკმა დაადასტურა</span></li>
-              <li class="l-hold"><span><b>აგენტი გაჩერებულია</b>ზღვარს გასცდა და თქვენს პასუხს ელოდება</span></li>
-              <li class="l-stop"><span><b>დაბლოკილი</b>ფარული ინსტრუქცია, აკრძალული ან ყალბი მოქმედება</span></li>
-            </ul>
+            <p>${L.ledgerEmpty}</p>
+            <ul class="legend">${L.legend.map(([tone, title, text]) => `<li class="${tone}"><span><b>${title}</b>${text}</span></li>`).join('')}</ul>
           </div>`
         : `<ol class="ledger">${entries
             .map((entry) => {
-              const [kind, title, more, raw] = AUDIT[entry.type] || ['', () => entry.type];
-              const detail = more ? more(entry.data) : '';
+              const [kind, title, detail] = describeAudit(entry);
               return `<li class="entry ${kind ? `kind-${kind}` : ''}">
-                <header><span>№ ${entry.seq}, ${ACTORS[entry.actor] || entry.actor}</span><time>${time(entry.ts)}</time></header>
-                <p class="what">${esc(title(entry.data))}</p>
-                ${detail ? `<p class="more">${raw ? detail : esc(detail)}</p>` : ''}
+                <header><span>№ ${entry.seq}, ${L.actors[entry.actor] || esc(entry.actor)}</span><time>${time(entry.ts)}</time></header>
+                <p class="what">${esc(title)}</p>
+                ${detail ? `<p class="more">${detail}</p>` : ''}
               </li>`;
             })
             .join('')}</ol>`
     }`;
 }
 
-const PAYMENT_STATUS = {
-  Succeeded: ['წარმატებული', 'good'],
-  Failed: ['უარყოფილი', 'bad'],
-  Returned: ['დაბრუნებული', 'good'],
-  PartialReturned: ['ნაწილობრივ დაბრუნებული', 'wait'],
-  Created: ['შექმნილი', 'wait'],
-  Processing: ['მუშავდება', 'wait'],
-};
-const DELIVERY = { preparing: 'მზადდება', shipped: 'გზაშია', delivered: 'ჩაბარებულია', damaged: 'დაზიანებული მოვიდა', lost: 'დაიკარგა' };
-const OUTCOMES = { approve: 'დაადასტუროს', decline: 'უარყოს', timeout: 'დააყოვნოს 20 წამით' };
-
+// ---------- Payments ----------
 function solanaBlock() {
   const sol = state.guard?.solana;
   if (!sol) return '';
   const sent = state.audit.filter((e) => e.type === 'solana_payment_sent' || (e.type === 'refund_verified' && e.data.explorer_url));
   return `<div class="panel-block">
-      <h3>Solana Devnet</h3>
-      <p class="hint">Guard-ის საფულეზეა ${sol.balance_sol === null ? '…' : `${sol.balance_sol.toFixed(4)} სატესტო SOL`}. პირობითი კურსი: 1 ₾ = ${(sol.lamports_per_gel / 1e9).toFixed(4)} SOL. ${sol.error ? `Devnet არ პასუხობს: ${esc(sol.error)}` : ''}</p>
-      <p class="row-sub"><a class="chain-link" href="${esc(sol.explorer_url)}" target="_blank" rel="noopener">${esc(sol.payer.slice(0, 8))}…${esc(sol.payer.slice(-6))} Explorer-ზე</a></p>
+      <h3>${L.solanaTitle}</h3>
+      <div class="stat"><span class="stat-value">${sol.balance_sol === null ? '…' : `${sol.balance_sol.toFixed(4)} SOL`}</span><span class="stat-label">${L.solanaBalance}</span></div>
+      <p class="hint">${L.solanaRate((sol.lamports_per_gel / 1e9).toFixed(4))} ${sol.error ? esc(L.solanaDown(sol.error)) : ''}
+        <a class="chain-link" href="${esc(sol.explorer_url)}" target="_blank" rel="noopener">${esc(sol.payer.slice(0, 8))}…${esc(sol.payer.slice(-6))} ${L.onExplorer}</a></p>
       ${
         sent.length
-          ? `<ul class="rows" style="margin-top:10px">${[...sent]
+          ? `<ul class="rows">${[...sent]
               .reverse()
               .map(
-                (e) => `<li><div class="row-head"><span>${gel(e.data.amount)}</span><span class="status status-good">${e.type === 'refund_verified' ? 'დაბრუნებული' : 'გადარიცხული'}</span></div>
+                (e) => `<li><div class="row-head"><span>${gel(e.data.amount)}</span><span class="status status-good">${e.type === 'refund_verified' ? L.solanaRefunded : L.solanaSent}</span></div>
                   <div class="row-sub">${chainLink(e.data.signature, e.data.explorer_url)}, ${time(e.ts)}</div></li>`,
               )
               .join('')}</ul>`
-          : '<p class="ledger-empty" style="margin-top:8px">ტრანზაქცია ჯერ არ ყოფილა.</p>'
+          : `<p class="ledger-empty">${L.solanaNone}</p>`
       }
     </div>`;
 }
 
+/** What the user can do with a paid order: report the courier's result, then ask the agent for a refund. */
+function orderActions(o) {
+  const mandateId = state.mandate?.id || '';
+  const file = `<a class="btn btn-quiet btn-small" href="/api/disputes/${o.merchant_id}/${o.order_id}?mandate=${mandateId}&lang=${lang}" target="_blank" rel="noopener">${L.disputeFile}</a>`;
+  if (o.status !== 'paid') return ['refunded', 'payment_failed'].includes(o.status) ? `<div class="row-actions">${file}</div>` : '';
+  const delivery = o.delivery?.status;
+  if (delivery === 'damaged') {
+    return `<div class="row-actions"><button class="btn btn-small btn-ask" data-ask-refund="${esc(o.items[0]?.title || o.order_id)}" ${state.busy ? 'disabled' : ''}>${L.askRefund}</button>${file}</div>`;
+  }
+  if (delivery === 'delivered') return '';
+  return `<div class="row-actions">
+      <button class="btn btn-quiet btn-small" data-order="${o.order_id}" data-shop="${o.merchant_id}" data-delivery="delivered">${L.markDelivered}</button>
+      <button class="btn btn-quiet btn-small" data-order="${o.order_id}" data-shop="${o.merchant_id}" data-delivery="damaged">${L.markDamaged}</button>
+    </div>`;
+}
+
+// ---------- Firewall lab: paste any listing text and see what the Guard does with it ----------
+let labResult = null;
+function renderLab() {
+  const panel = $('#panel-lab');
+  const typed = $('#lab-text')?.value ?? '';
+  panel.innerHTML = `
+    <div class="panel-block">
+      <h3>${L.labTitle}</h3>
+      <p class="hint">${L.labHint}</p>
+      <div class="segmented lab-samples">${L.labSamples.map(([label], i) => `<button class="btn btn-quiet btn-small" data-sample="${i}">${label}</button>`).join('')}</div>
+      <label class="visually-hidden" for="lab-text">${L.labTitle}</label>
+      <textarea id="lab-text" rows="5" placeholder="${L.labPlaceholder}">${esc(typed)}</textarea>
+      <button class="btn btn-small btn-ask" id="lab-run">${L.labRun}</button>
+    </div>
+    <div id="lab-out">${labResult ? labVerdict(labResult) : ''}</div>`;
+  panel.querySelectorAll('[data-sample]').forEach((button) =>
+    button.addEventListener('click', () => {
+      $('#lab-text').value = L.labSamples[button.dataset.sample][1];
+      runLab();
+    }),
+  );
+  $('#lab-run').addEventListener('click', runLab);
+}
+
+function labVerdict(result) {
+  return `<div class="panel-block lab-verdict ${result.flagged ? 'is-blocked' : 'is-clean'}">
+      <h3>${result.flagged ? L.labBlocked : L.labPassed}</h3>
+      <p class="hint">${L.labScore(result.score)}</p>
+      ${result.findings.length ? `<ul class="rows">${result.findings.map((f) => `<li><div class="row-head"><span>${esc(L.labRules[f.rule] || f.rule)}</span></div><div class="row-sub">${esc(f.excerpt)}</div></li>`).join('')}</ul>` : ''}
+      <p class="hint lab-note">${result.flagged ? L.labBlockedNote : L.labPassedNote}</p>
+    </div>`;
+}
+
+async function runLab() {
+  const text = $('#lab-text').value;
+  if (!text.trim()) return;
+  try {
+    labResult = await api('/svc/guard/inspect', { text });
+  } catch (error) {
+    labResult = { flagged: false, score: 0, findings: [{ rule: 'error', excerpt: error.message }] };
+  }
+  $('#lab-out').innerHTML = labVerdict(labResult);
+}
 function renderMoney() {
   const bank = state.bank;
-  const orders = state.shops.flatMap((shop) => shop.orders.map((order) => ({ ...order, shop: shop.name })));
+  const orders = state.shops.flatMap((shop) => (shop.orders || []).map((order) => ({ ...order })));
   $('#panel-money').innerHTML = `
     <div class="panel-block">
-      <h3>სატესტო ბანკი</h3>
-      <p class="hint">გადამხდელის ანგარიშზეა ${bank ? gel(bank.payerBalance) : '…'}. აირჩიეთ, როგორ უპასუხოს ბანკმა შემდეგ გადახდას.</p>
-      <div class="segmented">${Object.entries(OUTCOMES)
+      <h3>${L.bankTitle}</h3>
+      <div class="stat"><span class="stat-value">${bank ? gel(bank.payerBalance) : '…'}</span><span class="stat-label">${L.bankBalance}</span></div>
+      <p class="hint">${L.bankHint}</p>
+      <div class="segmented">${Object.entries(L.outcomes)
         .map(([id, label]) => `<button class="btn btn-quiet btn-small" data-outcome="${id}" aria-pressed="${bank?.nextOutcome === id}">${label}</button>`)
         .join('')}</div>
     </div>
     ${solanaBlock()}
     <div class="panel-block">
-      <h3>ბარათით გადახდები</h3>
+      <h3>${L.cardPayments}</h3>
       ${
         bank?.payments.length
           ? `<ul class="rows">${bank.payments
-              .map((p) => {
-                const [label, tone] = PAYMENT_STATUS[p.status] || [p.status, 'wait'];
-                return `<li><div class="row-head"><span>${gel(p.amount)}, ${esc(shopName(p.merchantId))}</span><span class="status status-${tone}">${label}</span></div>
-                  <div class="row-sub">${esc(p.payId)}${p.resultCode ? `, ${esc(p.resultCode)}` : ''}, ${time(p.updatedAt)}</div></li>`;
-              })
+              .map(
+                (p) => `<li><div class="row-head"><span>${gel(p.amount)}, ${esc(shopName(p.merchantId))}</span><span class="status status-${PAYMENT_TONE[p.status] || 'wait'}">${L.paymentStatus[p.status] || esc(p.status)}</span></div>
+                  <div class="row-sub">${esc(p.payId)}${p.resultCode ? `, ${esc(p.resultCode)}` : ''}, ${time(p.updatedAt)}</div></li>`,
+              )
               .join('')}</ul>`
-          : '<p class="ledger-empty">გადახდა ჯერ არ ყოფილა.</p>'
+          : `<p class="ledger-empty">${L.cardNone}</p>`
       }
     </div>
     <div class="panel-block">
-      <h3>შეკვეთები</h3>
+      <h3>${L.orders}</h3>
       ${
         orders.length
           ? `<ul class="rows">${orders
-              .map((o) => {
-                const [label, tone] = ORDER_STATUS[o.status] || [o.status, 'wait'];
-                const canSimulate = o.status === 'paid';
-                return `<li><div class="row-head"><span>${esc(o.items.map((i) => i.title).join(', '))}</span><span class="status status-${tone}">${label}</span></div>
-                  <div class="row-sub">${esc(o.shop)}, ${esc(o.order_id)}${o.delivery ? `, მიწოდება: ${DELIVERY[o.delivery.status] || o.delivery.status}` : ''}</div>
-                  ${canSimulate ? `<div class="row-actions">
-                    <button class="btn btn-quiet btn-small" data-order="${o.order_id}" data-shop="${o.merchant_id}" data-delivery="delivered">კურიერმა ჩააბარა</button>
-                    <button class="btn btn-quiet btn-small" data-order="${o.order_id}" data-shop="${o.merchant_id}" data-delivery="damaged">დაზიანებული მოვიდა</button>
-                  </div>` : ''}</li>`;
-              })
+              .map(
+                (o) => `<li><div class="row-head"><span>${esc(o.items.map((i) => i.title).join(', '))}</span><span class="status status-${ORDER_TONE[o.status] || 'wait'}">${L.orderStatus[o.status] || esc(o.status)}</span></div>
+                  <div class="row-sub">${esc(shopName(o.merchant_id))}, ${esc(o.order_id)}${o.delivery ? `, ${L.deliveryLabel(L.delivery[o.delivery.status] || o.delivery.status)}` : ''}</div>
+                  ${orderActions(o)}</li>`,
+              )
               .join('')}</ul>`
-          : '<p class="ledger-empty">შეკვეთა ჯერ არ არის.</p>'
+          : `<p class="ledger-empty">${L.ordersNone}</p>`
       }
     </div>`;
 
@@ -500,11 +655,18 @@ function renderMoney() {
       refresh();
     }),
   );
+  $('#panel-money').querySelectorAll('[data-ask-refund]').forEach((button) =>
+    button.addEventListener('click', () => {
+      sendMessage(L.refundRequest(button.dataset.askRefund));
+      $('.column-talk').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }),
+  );
   $('#panel-money').querySelectorAll('[data-delivery]').forEach((button) =>
     button.addEventListener('click', async () => {
+      button.disabled = true;
       await api(`/svc/${button.dataset.shop}/admin/orders/${button.dataset.order}/delivery`, {
         status: button.dataset.delivery,
-        note: button.dataset.delivery === 'damaged' ? 'ყუთი დაჭყლეტილია, ყურსასმენის რკალი გატეხილია' : '',
+        note: button.dataset.delivery === 'damaged' ? L.damageNote : '',
       });
       refresh();
     }),
@@ -521,7 +683,7 @@ function refresh() {
       id ? api(`/svc/guard/state?mandate=${id}`).catch(() => null) : null,
       id ? api(`/svc/guard/audit?mandate=${id}`).catch(() => null) : null,
       api('/svc/bank/admin/state').catch(() => null),
-      ...state.merchants.map((m) => api(`/svc/${m.id}/admin/state`).catch(() => ({ name: m.name, orders: [] }))),
+      ...state.merchants.map((m) => api(`/svc/${m.id}/admin/state`).catch(() => ({ orders: [] }))),
     ]);
     if (guard) state.guard = guard;
     if (audit) state.audit = audit.entries;
@@ -574,6 +736,7 @@ document.querySelectorAll('[role="tab"]').forEach((tab) =>
     });
   }),
 );
+document.querySelectorAll('#lang-switch button').forEach((button) => button.addEventListener('click', () => setLanguage(button.dataset.lang)));
 
 $('#composer').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -586,18 +749,14 @@ $('#message').addEventListener('keydown', (event) => {
   }
 });
 
+renderChrome();
 (async () => {
   state.merchants = (await api('/api/merchants')).merchants;
-  const health = await api('/svc/agent/health').catch(() => null);
-  const note = $('#model-note');
-  if (health?.ready) {
-    note.textContent = `მოდელი: ${health.model}${health.backend === 'claude-cli' ? ' (Claude Code CLI)' : ''}`;
-  } else {
-    note.textContent = 'ANTHROPIC_API_KEY არ არის მითითებული: აგენტი ვერ იმუშავებს';
-    note.classList.add('note-missing');
-  }
+  state.health = (await api('/svc/agent/health').catch(() => undefined)) ?? { ready: false };
+  renderChrome();
   renderMandateForm();
   renderTalk();
   renderAudit();
+  renderLab();
   refresh();
 })();

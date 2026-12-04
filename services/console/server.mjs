@@ -27,7 +27,7 @@ export async function start() {
       MERCHANTS.map(async (id) => {
         try {
           const { data } = await call(`${url(id)}/admin/state`);
-          return { id, name: data.name, city: data.city, online: true };
+          return { id, name: data.name, name_en: data.name_en, city: data.city, city_en: data.city_en, online: true };
         } catch {
           return { id, name: id, online: false };
         }
@@ -89,6 +89,80 @@ export async function start() {
     // The saved cards go with the mandate.
     await Promise.allSettled(MERCHANTS.map((merchantId) => call(`${url(merchantId)}/cards/unlink`, { method: 'POST', body: { mandate_id: req.params.id } })));
     return revoked;
+  });
+
+  // Dispute file: one printable page with everything a human reviewer needs
+  // about an order: the mandate, the order and payment, and the Guard's journal.
+  app.get('/api/disputes/:merchant/:orderId', async (req, res) => {
+    const { merchant, orderId } = req.params;
+    if (!MERCHANTS.includes(merchant)) throw new HttpError(404, 'unknown_merchant', merchant);
+    const en = req.query.lang === 'en';
+    const shop = forward(await call(`${url(merchant)}/admin/state`));
+    const order = shop.orders.find((o) => o.order_id === orderId);
+    if (!order) throw new HttpError(404, 'order_not_found', orderId);
+    const guard = req.query.mandate ? forward(await call(`${url('guard')}/state?mandate=${req.query.mandate}`)) : {};
+    const journal = req.query.mandate ? forward(await call(`${url('guard')}/audit?mandate=${req.query.mandate}`)) : { entries: [], chain: {} };
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+    const t = en
+      ? { title: 'Dispute file', made: 'Generated', order: 'Order', shop: 'Shop', status: 'Status', total: 'Total', rail: 'Payment rail', payment: 'Payment reference', delivery: 'Delivery', refund: 'Refund', mandate: 'Mandate terms', budget: 'Budget', limit: 'Limit without asking', categories: 'Categories', shops: 'Allowed shops', signed: 'Signed', journal: 'Guard journal for this mandate', chainOk: 'Hash chain intact', chainBad: 'Hash chain BROKEN', entries: 'entries', head: 'chain head', note: 'This file is assembled from the shop record, the acquirer or chain reference and the Guard journal. Journal entries are hash-chained: a changed or removed entry breaks the chain.', actor: 'Actor', event: 'Event', details: 'Details', time: 'Time', items: 'Items' }
+      : { title: 'დავის ფაილი', made: 'შექმნილია', order: 'შეკვეთა', shop: 'მაღაზია', status: 'სტატუსი', total: 'ჯამი', rail: 'გადახდის არხი', payment: 'გადახდის იდენტიფიკატორი', delivery: 'მიწოდება', refund: 'თანხის დაბრუნება', mandate: 'მინდობილობის პირობები', budget: 'ბიუჯეტი', limit: 'ზღვარი დაუკითხავად', categories: 'კატეგორიები', shops: 'ნებადართული მაღაზიები', signed: 'ხელმოწერილია', journal: 'Guard-ის ჟურნალი ამ მინდობილობაზე', chainOk: 'ჰეშ-ჯაჭვი მთელია', chainBad: 'ჰეშ-ჯაჭვი დარღვეულია', entries: 'ჩანაწერი', head: 'ჯაჭვის თავი', note: 'ფაილი შედგენილია მაღაზიის ჩანაწერის, ბანკის ან ჯაჭვის იდენტიფიკატორისა და Guard-ის ჟურნალის მიხედვით. ჟურნალის ჩანაწერები ჰეშ-ჯაჭვითაა დაკავშირებული: შეცვლილი ან წაშლილი ჩანაწერი ჯაჭვს არღვევს.', actor: 'ვინ', event: 'მოვლენა', details: 'დეტალები', time: 'დრო', items: 'ნივთები' };
+    const m = guard.mandate;
+    const row = (label, value) => (value ? `<tr><th>${label}</th><td>${value}</td></tr>` : '');
+    const link = (href) => `<a href="${esc(href)}">${esc(href)}</a>`;
+    const reference = order.solana ? link(order.solana.explorer_url) : esc([order.pay_id, order.payment_status, order.payment_result].filter(Boolean).join(', '));
+    const refund = order.refund ? `${esc(order.refund.amount)} ₾, ${esc(order.refund.reason)}${order.refund.explorer_url ? `<br>${link(order.refund.explorer_url)}` : ''}` : '';
+    const summarize = (data) => esc(JSON.stringify(data, (key, value) => (key === 'mandate' ? undefined : value)).slice(0, 420));
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(`<!doctype html><html lang="${en ? 'en' : 'ka'}"><head><meta charset="utf-8"><title>${t.title} ${esc(order.order_id)}</title>
+      <style>
+        body { font: 14px/1.5 'Noto Sans Georgian', 'Segoe UI', sans-serif; color: #14213d; max-width: 900px; margin: 32px auto; padding: 0 24px; }
+        h1 { font: 700 26px/1.2 'Noto Serif Georgian', Georgia, serif; margin: 0; }
+        h2 { font: 700 17px/1.3 'Noto Serif Georgian', Georgia, serif; margin: 28px 0 8px; border-bottom: 2px solid #14213d; padding-bottom: 4px; }
+        .meta { color: #5a6780; margin: 4px 0 0; }
+        table { border-collapse: collapse; width: 100%; }
+        th, td { text-align: left; vertical-align: top; padding: 6px 10px; border-bottom: 1px solid #dfe5ec; }
+        th { width: 210px; color: #5a6780; font-weight: 600; }
+        .log th { width: auto; background: #f1f4fd; color: #14213d; }
+        .log td { font-size: 12.5px; word-break: break-word; }
+        .chain { display: inline-block; padding: 4px 12px; border-radius: 999px; font-weight: 600; background: #e2f4ea; color: #17794e; }
+        .chain.bad { background: #fceceA; color: #b3261e; }
+        .note { color: #5a6780; font-size: 12.5px; margin-top: 18px; }
+        a { color: #1f33a0; word-break: break-all; }
+        @media print { body { margin: 0; } }
+      </style></head><body>
+      <h1>${t.title}: ${esc(order.order_id)}</h1>
+      <p class="meta">Mindoba, ${t.made} ${new Date().toISOString().replace('T', ' ').slice(0, 16)} UTC</p>
+      <h2>${t.order}</h2>
+      <table>
+        ${row(t.shop, esc(en ? shop.name_en || shop.name : shop.name))}
+        ${row(t.items, order.items.map((i) => `${i.qty} × ${esc(i.title)} (${i.unit_price} ₾)`).join('<br>'))}
+        ${row(t.total, `${order.total} ₾`)}
+        ${row(t.status, esc(order.status))}
+        ${row(t.rail, esc(order.rail))}
+        ${row(t.payment, reference)}
+        ${row(t.delivery, order.delivery ? esc([order.delivery.status, order.delivery.note].filter(Boolean).join(': ')) : '')}
+        ${row(t.refund, refund)}
+      </table>
+      ${
+        m
+          ? `<h2>${t.mandate}</h2><table>
+        ${row('№', esc(m.id))}
+        ${row(t.budget, `${m.budget_total} ₾`)}
+        ${row(t.limit, `${m.auto_approve_limit} ₾`)}
+        ${row(t.categories, esc(m.allowed_categories.join(', ')))}
+        ${row(t.shops, esc(m.allowed_merchants.join(', ')))}
+        ${row(t.rail, esc(m.payment_rail))}
+        ${row(t.signed, esc(`${m.user_id}, ${m.created_at}`))}
+      </table>`
+          : ''
+      }
+      <h2>${t.journal}</h2>
+      <p><span class="chain ${journal.chain.valid ? '' : 'bad'}">${journal.chain.valid ? t.chainOk : t.chainBad}</span> ${journal.chain.entries ?? 0} ${t.entries}, ${t.head} ${esc(String(journal.chain.head || '').slice(0, 16))}…</p>
+      <table class="log"><tr><th>№</th><th>${t.time}</th><th>${t.actor}</th><th>${t.event}</th><th>${t.details}</th></tr>
+        ${journal.entries.map((e) => `<tr><td>${e.seq}</td><td>${esc(e.ts.slice(11, 19))}</td><td>${esc(e.actor)}</td><td>${esc(e.type)}</td><td>${summarize(e.data)}</td></tr>`).join('')}
+      </table>
+      <p class="note">${t.note}</p>
+    </body></html>`);
   });
 
   // Approve or reject a purchase the Guard stopped. The decision is signed with the user's key.

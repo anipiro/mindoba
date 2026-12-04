@@ -271,7 +271,9 @@ export async function start() {
       const available = await balanceOf(solanaAddresses.payer);
       const needed = cart.solana.lamports + 10_000; // the transfer plus the network fee
       if (available < needed) {
-        throw new Error(`საფულეზე არ არის საკმარისი სატესტო SOL: საჭიროა ${lamportsToSol(needed)} SOL, არის ${lamportsToSol(available)} SOL`);
+        const short = new Error(`საფულეზე არ არის საკმარისი სატესტო SOL: საჭიროა ${lamportsToSol(needed)} SOL, არის ${lamportsToSol(available)} SOL`);
+        short.en = `Not enough test SOL in the wallet: ${lamportsToSol(needed)} SOL needed, ${lamportsToSol(available)} SOL available`;
+        throw short;
       }
       const signature = await transferWithMemo(loadWallet('payer'), cart.solana.pay_to, cart.solana.lamports, `mindoba:${signed.mandate.id}`);
       authorization.state = 'succeeded';
@@ -293,7 +295,7 @@ export async function start() {
     } catch (error) {
       authorization.state = 'failed';
       const reason = error.message.split('\n')[0];
-      audit.record('guard', 'solana_payment_failed', record.mandate.id, { payment_mandate_id: signed.mandate.id, cart_id: cart.cart_id, reason });
+      audit.record('guard', 'solana_payment_failed', record.mandate.id, { payment_mandate_id: signed.mandate.id, cart_id: cart.cart_id, reason, reason_en: error.en || reason });
       return { failed: true, reason };
     }
   }
@@ -344,7 +346,7 @@ export async function start() {
     });
 
     if (result.decision === 'deny') {
-      audit.record('guard', 'payment_denied', mandateId, { cart_id: cartId, reasons: result.reasons });
+      audit.record('guard', 'payment_denied', mandateId, { cart_id: cartId, reasons: result.reasons, reasons_en: result.reasons_en });
       return { status: 'denied', reasons: result.reasons, note: 'ეს უარი საბოლოოა და ადამიანის დასტურით არ იცვლება.' };
     }
     if (result.decision === 'allow') return authorized(record, cartEntry, 'policy');
@@ -355,12 +357,13 @@ export async function start() {
       mandate_id: mandateId,
       cart: cartEntry.cart,
       reasons: result.reasons,
+      reasons_en: result.reasons_en,
       justification,
       status: 'pending',
       created_at: new Date().toISOString(),
     };
     approvals.set(approval.id, approval);
-    audit.record('guard', 'human_approval_requested', mandateId, { approval_id: approval.id, cart_id: cartId, reasons: result.reasons });
+    audit.record('guard', 'human_approval_requested', mandateId, { approval_id: approval.id, cart_id: cartId, reasons: result.reasons, reasons_en: result.reasons_en });
     broadcast({ kind: 'approval', approval: approvalView(approval) });
 
     const decision = await new Promise((resolve) => {
@@ -381,7 +384,7 @@ export async function start() {
     // Approved. Hard limits are checked again: a human can lift a soft limit, never a hard one.
     const recheck = runPolicy(record, cartEntry);
     if (recheck.decision === 'deny') {
-      audit.record('guard', 'payment_denied', mandateId, { cart_id: cartId, reasons: recheck.reasons });
+      audit.record('guard', 'payment_denied', mandateId, { cart_id: cartId, reasons: recheck.reasons, reasons_en: recheck.reasons_en });
       return { status: 'denied', reasons: recheck.reasons };
     }
     return authorized(record, cartEntry, 'human', decision.note || null);

@@ -1,7 +1,9 @@
 {
   "id": "eleqtroni",
   "name": "ელექტრონი",
+  "name_en": "Elektroni",
   "city": "თბილისი",
+  "city_en": "Tbilisi",
   "delivery_fee": 5,
   "free_delivery_from": 200,
   "products": [
