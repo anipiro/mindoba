@@ -64,13 +64,13 @@
 <body>
   <section class="slide title current">
     <span class="mark" aria-hidden="true">მ</span>
-    <h1>მინდობა</h1>
-    <p class="lead">მინდობილობა AI აგენტისთვის: აგენტს ვანდობთ საქმეს და არა ფულს.</p>
-    <p class="sub">აგენტი პროდუქტს პოულობს, მაგრამ გადახდაზე ჩერდება, რადგან სამ კითხვას პასუხი არ აქვს:</p>
+    <h1 data-en="Mindoba">მინდობა</h1>
+    <p class="lead" data-en="A signed mandate for an AI agent: we entrust the agent with the job, not the money.">მინდობილობა AI აგენტისთვის: აგენტს ვანდობთ საქმეს და არა ფულს.</p>
+    <p class="sub" data-en="An agent finds the product but stops at payment, because three questions have no answer:">აგენტი პროდუქტს პოულობს, მაგრამ გადახდაზე ჩერდება, რადგან სამ კითხვას პასუხი არ აქვს:</p>
     <ul class="questions">
-      <li>რისი ყიდვის უფლება აქვს აგენტს?</li>
-      <li>ხომ არ მოატყუეს გზაში?</li>
-      <li>რა ხდება, თუ რამე არასწორად წავიდა?</li>
+      <li data-en="What is the agent allowed to buy?">რისი ყიდვის უფლება აქვს აგენტს?</li>
+      <li data-en="Was it manipulated on the way?">ხომ არ მოატყუეს გზაში?</li>
+      <li data-en="What happens when something goes wrong?">რა ხდება, თუ რამე არასწორად წავიდა?</li>
     </ul>
   </section>
 
@@ -112,6 +112,11 @@
     }
     const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'><g fill='none' stroke='%238fa3ff' stroke-width='0.4' opacity='0.45'>${rings.join('')}</g></svg>`;
     document.documentElement.style.setProperty('--rosette', `url("data:image/svg+xml,${svg.replace(/</g, '%3C').replace(/>/g, '%3E')}")`);
+
+    // ?lang=en shows the title slide in English, for the Solana Track video.
+    if (new URLSearchParams(location.search).get('lang') === 'en') {
+      document.querySelectorAll('[data-en]').forEach((node) => (node.textContent = node.dataset.en));
+    }
 
     const slides = [...document.querySelectorAll('.slide')];
     let index = 0;

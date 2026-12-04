@@ -37,6 +37,8 @@ Solana Devnet is one of two payment rails (the other follows TBC Bank's Checkout
 - An empty wallet or a failed transaction: nothing is spent, the budget is unchanged, the agent reports it.
 - A replayed transaction or Payment Mandate is refused by the shop.
 - Every action is written to a hash-chained audit log.
+- A Firewall tab in the console lets anyone paste a listing text and see the Guard's verdict and the rules it matched.
+- For a damaged, refunded or declined order the console produces a dispute file: the order, the Solana transaction, the mandate terms and the full journal on one page.
 
 Test funds only. The code refuses any RPC endpoint whose genesis hash is not Devnet's.
 
@@ -46,7 +48,7 @@ https://github.com/anipiro/mindoba (README has the architecture, the run instruc
 
 ## Demo video
 
-TODO: upload `Mindoba-solana-demo.mp4` (with the voiceover from `docs/superteam-voiceover.md`) and paste the link. It shows the Solana rail, a blocked manipulation attempt, a purchase stopped for human approval, and a refund.
+TODO: upload `Mindoba-solana-demo-en.mp4` (with the voiceover from `docs/superteam-voiceover.md`) and paste the link. It shows the Solana rail, a blocked manipulation attempt, a purchase stopped for human approval, and a refund.
 
 ## On-chain verification
 

@@ -31,9 +31,12 @@ flowchart LR
     B -- callback --> M1
     B -- callback --> M2
     G -. verifies payment status .-> B
+    G -- Devnet transfer after authorization --> S[Solana Devnet]
+    M1 -. reads the transaction back .-> S
+    M2 -. reads the transaction back .-> S
 ```
 
-Six processes, each with one job:
+Six processes, each with one job (the diagram also shows Solana Devnet, the second payment rail):
 
 | Component | Folder | Role | Holds |
 |---|---|---|---|
@@ -203,6 +206,10 @@ All five were run live on the CLI backend. In those runs the approval in step 3 
 | Shop offline | The agent continues with the other shop and says so. |
 | Forged, reused or expired Payment Mandate | Refused by the Guard proxy and again by the acquirer. |
 | Mandate revoked mid-run | Every further tool call fails; pending approvals are rejected. |
+| Solana wallet short of funds or transaction fails | The Guard returns `payment_failed`; nothing is spent, the budget is unchanged, the agent reports it. |
+| Solana payment or mandate presented twice | The shop refuses it: each transaction and each Payment Mandate is accepted once. |
+| Shop quotes a different Solana wallet or amount | Refused by policy before any transfer. |
+| Devnet unreachable when the shop verifies | The shop answers `verification_unavailable` and changes nothing; the agent can retry. |
 | Model error or runaway loop | Turn rolled back, error shown; 30-step and 6-authorization caps. |
 
 ## Scaling

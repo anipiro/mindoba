@@ -1,4 +1,4 @@
-# English voiceover for `Mindoba-solana-demo.mp4` (Solana Track)
+# English voiceover for `Mindoba-solana-demo-en.mp4` (Solana Track)
 
 The video is 1:52, silent. Start each part when the described moment appears on screen; times are approximate (±2 seconds).
 
@@ -22,7 +22,7 @@ The video is 1:52, silent. Start each part when the described moment appears on 
 
 > Now I ask for noise cancelling. It costs 194 lari, over the 160 limit, so the agent stops. I see the cart and the agent's reasoning, I approve, and only then the Guard sends the transfer.
 
-**6. 1:14 · "damaged" is clicked, the agent refunds** (24 s)
+**6. 1:14 · "It arrived damaged" is clicked, then "Ask the agent for a refund"** (24 s)
 
 > The parcel arrives damaged. The agent checks the order and requests a refund. The shop sends the funds back to the paying wallet, and the Guard verifies the refund on chain before releasing the budget.
 
