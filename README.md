@@ -64,6 +64,28 @@ The project follows the **AP2 (Agent Payments Protocol)** model of three mandate
 - ACP and UCP describe checkout between an agent and a merchant platform and lean on tokenized card payments (Stripe shared payment tokens). A Georgian acquirer has no such token, so the mandate has to be the thing that carries authority.
 - The shop interface is **MCP**, which any agent framework can call.
 
+### Two payment rails
+
+The user picks one rail when signing the mandate. The agent's steps are the same on both; the Guard decides both.
+
+**TBC card (TPay-shaped).** The acquirer follows the TBC Checkout API as documented at [developers.tbcbank.ge](https://developers.tbcbank.ge): same paths, field names, statuses, result codes and id-only callback.
+
+1. At signing, the user saves a card at each allowed shop: `POST /v1/tpay/payments` with `saveCard: true` and zero amount, completed on the hosted checkout page, which returns a `recId`.
+2. An agent purchase is a merchant-initiated charge of that card: `POST /v1/tpay/payments/execution` with `recId`, `money` and `initiator: "merchant"`.
+3. The callback posts only `{"PaymentId": ...}`; the shop reads the status back with `GET /v1/tpay/payments/{payId}`. Refund is `POST /v1/tpay/payments/{payId}/cancel`.
+
+This maps TBC's existing recurring-payment mechanism onto agent purchases. The one addition is the `agentMandate` field on `execution`: a merchant-initiated charge started by an agent needs the Guard's signed Payment Mandate. That is the single change asked of the bank side.
+
+**Solana Devnet.** The Guard holds the user's Devnet spending wallet; the agent holds nothing.
+
+1. The shop's signed cart carries its Solana quote: wallet and amount in lamports.
+2. Policy checks the quote before any transfer: the wallet must be the shop's registered one and the amount must follow the fixed rate. A swapped wallet is a hard refusal.
+3. After the policy or the human says yes, the Guard sends the transfer with a memo `mindoba:<payment mandate id>`, which ties the on-chain payment to the signed mandate.
+4. The shop accepts the order only after reading the transaction back from Devnet (recipient, amount, memo) and checking the Guard's signature. A reused transaction or mandate is refused.
+5. The Guard verifies the same transaction independently. A refund is a transfer back to the paying wallet, verified on chain the same way.
+
+Test SOL only; the code refuses any RPC endpoint whose genesis hash is not Devnet's. Prices are in GEL and convert at a fixed demo rate (1 ₾ = 0.0001 SOL).
+
 This is an **imitation of AP2**, as the brief allows. The mandates are plain JSON with Ed25519 signatures over canonical JSON, not W3C Verifiable Credentials, and there is no A2A transport.
 
 ## How the AI does the work
@@ -107,11 +129,26 @@ Open http://127.0.0.1:4000
 The agent needs one of two things: an `ANTHROPIC_API_KEY` in `.env` (copy `.env.example`), or the Claude Code CLI installed and signed in (`claude` on the PATH). With neither, everything except the agent still runs.
 
 ```bash
-npm test          # 21 tests: policy, firewall, audit chain, and 12 end-to-end tests on the running stack
+npm test          # 24 tests: policy, firewall, audit chain, and 14 end-to-end tests on the running stack
 npm run redteam   # firewall attack corpus
 ```
 
 The tests do not need an API key: they drive the same MCP tools the model uses.
+
+### Solana Devnet rail
+
+```bash
+npm run solana:setup    # creates the Devnet wallets, prints their addresses and balances
+```
+
+Send test SOL to the `payer` address at https://faucet.solana.com (Devnet), run `npm run solana:setup` once more so each shop gets a small float for refund fees, then:
+
+```bash
+npm start
+npm run solana:check    # buys on Devnet, tries to reuse the payment, refunds; prints Explorer links
+```
+
+In the console choose "Solana Devnet" as the payment rail when signing the mandate. Wallet files live in `data/keys`, outside git.
 
 ### Demo script
 
@@ -136,7 +173,8 @@ All five were run live on the CLI backend. In those runs the approval in step 3 
 | MCP servers, MCP proxy, MCP clients | **Real.** Official `@modelcontextprotocol/sdk`, Streamable HTTP. |
 | Signatures, mandate policy, firewall, audit chain, human approval | **Real** code, exercised by the tests. |
 | AP2 | **Imitation.** Same three-mandate model, simplified format. |
-| Acquirer | **Simulated.** A local emulator shaped like the TBC Checkout API (access token, create payment, status, cancel, id-only callback). It is not TBC's hosted sandbox. No real money, cards or production keys. The `agentMandate` field is our extension. |
+| Acquirer (card rail) | **Simulated.** A local emulator of the TBC Checkout (TPay) API as documented at developers.tbcbank.ge: access token, create payment with `saveCard`, `payments/execution`, status, cancel, delete `recId`, id-only callback, documented statuses and result codes. TBC documents no separate sandbox host for TPay: testing there means a registered merchant on the production host with real cards, which the hackathon rules exclude. No real money, cards or production keys. The `agentMandate` field and the hosted-page auto-approval are ours. |
+| Solana rail | **Real Devnet.** Real transactions on Solana Devnet with test SOL, verifiable on Explorer. The GEL to SOL rate is a fixed demo value, and the user's wallet is held by the Guard process instead of a real custody or delegation setup. |
 | Shops and catalogues | **Simulated.** Two fictional shops with hand-written catalogues. Product names are real models; prices and stock are invented. |
 | Delivery tracking | **Simulated.** A button in the console sets the courier status. |
 | User identity and key storage | **Simulated.** One demo user; the user key sits in the console backend instead of a phone or bank app. Keys are in `data/keys`, the public file stands in for a registry. |
@@ -177,8 +215,10 @@ All five were run live on the CLI backend. In those runs the approval in step 3 
 - Photo-based damage detection (the damage is set by a button).
 - Dispute files for a human reviewer; only the direct refund path exists.
 - Partial refunds from the agent side (the acquirer emulator supports them).
-- Integration with TBC's hosted sandbox.
+- Calls to TBC's real host. The emulator matches the documented TPay API, but no request leaves the machine.
+- A Solana escrow program. The Guard pays the shop directly, so a shop that takes the transfer and then refuses the order has to refund it; an escrow released on delivery would remove that trust.
+- Stablecoin settlement. The Devnet rail uses test SOL at a fixed rate, not USDC.
 
 ## Technologies
 
-Node.js 25 (ES modules, built-in `node:crypto`, `node:test`), Claude through the Claude Code CLI or `@anthropic-ai/sdk`, `@modelcontextprotocol/sdk`, `zod`. Front end: plain HTML, CSS and JavaScript, no build step.
+Node.js 25 (ES modules, built-in `node:crypto`, `node:test`), Claude through the Claude Code CLI or `@anthropic-ai/sdk`, `@modelcontextprotocol/sdk`, `@solana/web3.js` (Devnet), `zod`. Front end: plain HTML, CSS and JavaScript, no build step.

@@ -1,7 +1,9 @@
 // Agent-ready merchant. One code base, one process per shop (MERCHANT_ID).
 // The shop exposes its catalogue, checkout, order status and refund as MCP
-// tools, signs every cart (AP2 Cart Mandate) and takes payment only through
-// the sandbox acquirer.
+// tools and signs every cart (AP2 Cart Mandate). It takes payment on two rails:
+//   tbc-card       a merchant-initiated charge of the card the user linked,
+//                  through the TPay-shaped sandbox acquirer;
+//   solana-devnet  a Devnet transfer that the shop verifies on chain itself.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -9,8 +11,9 @@ import * as z from 'zod/v4';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { PORTS, url, SANDBOX_API_KEY, sandboxSecret } from '../../shared/config.mjs';
 import { createApp, HttpError, call } from '../../shared/http.mjs';
-import { sign, loadPrivateKey, newId } from '../../shared/crypto.mjs';
+import { sign, verify, sha256, loadPrivateKey, loadPublicKeys, newId } from '../../shared/crypto.mjs';
 import { serveMcp, toolJson } from '../../shared/mcp.mjs';
+import { loadWallet, walletAddresses, gelToLamports, transferWithMemo, verifyTransfer, explorerTx } from '../../shared/solana.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CART_TTL_MS = 15 * 60_000;
@@ -20,13 +23,19 @@ const addDays = (days) => new Date(Date.now() + days * 86_400_000).toISOString()
 export async function start(merchantId = process.env.MERCHANT_ID) {
   const catalog = JSON.parse(fs.readFileSync(path.join(here, 'catalogs', `${merchantId}.json`), 'utf8'));
   const privateKey = loadPrivateKey(merchantId);
+  const publicKeys = loadPublicKeys();
+  const solanaAddress = walletAddresses()[merchantId] || null;
   const products = new Map(catalog.products.map((p) => [p.sku, p]));
   const carts = new Map();
   const orders = new Map();
-  const waiters = new Map(); // payId -> resolve, woken by the bank callback
+  const waiters = new Map(); // payId -> resolve, woken by the acquirer callback
+  const savedCards = new Map(); // intent mandate id -> { recId, cardMask }
+  const pendingLinks = new Map(); // payId -> intent mandate id
+  const usedMandates = new Set(); // Payment Mandates already redeemed on the Solana rail
+  const usedSignatures = new Set();
   let bankToken = null;
 
-  // ---- Sandbox acquirer client ----
+  // ---- TPay client ----
   async function bank(pathname, options = {}) {
     if (!bankToken) {
       const response = await fetch(`${url('bank')}/v1/tpay/access-token`, {
@@ -43,21 +52,24 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
     });
   }
 
+  function markPaid(order) {
+    if (order.status === 'paid') return;
+    order.status = 'paid';
+    for (const item of order.items) products.get(item.sku).stock -= item.qty;
+    order.delivery = { status: 'preparing', eta: order.deliver_by };
+  }
+
   /** The callback carries only an id, so the status is always read back from the acquirer. */
   async function syncPayment(order) {
+    if (order.rail !== 'tbc-card' || !order.pay_id) return order;
     const { ok, data } = await bank(`/v1/tpay/payments/${order.pay_id}`);
     if (!ok) return order;
-    const before = order.status;
     order.payment_status = data.status;
     order.payment_result = data.resultCode;
-    if (data.status === 'Succeeded') order.status = 'paid';
+    if (data.status === 'Succeeded') markPaid(order);
     else if (data.status === 'Failed' || data.status === 'Expired') order.status = 'payment_failed';
     else if (data.status === 'Returned') order.status = 'refunded';
     else if (data.status === 'PartialReturned') order.status = 'partially_refunded';
-    if (before !== 'paid' && order.status === 'paid') {
-      for (const item of order.items) products.get(item.sku).stock -= item.qty;
-      order.delivery = { status: 'preparing', eta: order.deliver_by };
-    }
     return order;
   }
 
@@ -80,15 +92,94 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
     order_id: o.order_id,
     merchant_id: merchantId,
     status: o.status,
+    rail: o.rail,
     total: o.total,
     currency: 'GEL',
     items: o.items,
     pay_id: o.pay_id,
     payment_status: o.payment_status,
     payment_result: o.payment_result,
+    solana: o.solana,
     delivery: o.delivery,
     refund: o.refund,
   });
+
+  /** On the Solana rail there is no acquirer, so the shop checks the Guard's signature itself. */
+  function checkSolanaMandate(signed, cart) {
+    const mandate = signed?.mandate;
+    if (!mandate || !verify(mandate, signed.signature, publicKeys['mindoba-guard'])) return 'Payment Mandate signature is invalid';
+    if (mandate.type !== 'PaymentMandate' || mandate.rail !== 'solana-devnet') return 'Payment Mandate is not for the Solana rail';
+    if (Date.parse(mandate.expires_at) < Date.now()) return 'Payment Mandate has expired';
+    if (usedMandates.has(mandate.id)) return 'Payment Mandate was already used';
+    if (mandate.merchant_id !== merchantId || mandate.cart_id !== cart.cart_id) return 'Payment Mandate was issued for another cart';
+    if (mandate.cart_hash !== sha256(cart) || Math.abs(mandate.amount - cart.total) > 0.001) return 'Payment Mandate does not match this cart';
+    return null;
+  }
+
+  async function payWithCard(order, cart, paymentMandate) {
+    const card = savedCards.get(paymentMandate.mandate?.intent_mandate_id);
+    if (!card) return toolJson({ error: 'card_not_linked', reason: 'The user has not linked a card at this shop for this mandate.' }, true);
+
+    const created = await bank('/v1/tpay/payments/execution', {
+      method: 'POST',
+      body: {
+        recId: card.recId,
+        money: { amount: cart.total, currency: 'GEL' },
+        initiator: 'merchant',
+        merchantPaymentId: order.order_id,
+        extra: String(paymentMandate.mandate.intent_mandate_id).slice(0, 25),
+        agentMandate: paymentMandate,
+      },
+    });
+    if (!created.ok) {
+      // The acquirer refused to start the payment (for example a forged or reused mandate).
+      return toolJson({ error: 'payment_rejected', reason: created.data.detail || created.data.message || created.data.error }, true);
+    }
+
+    order.pay_id = created.data.payId;
+    order.payment_status = created.data.status;
+    orders.set(order.order_id, order);
+
+    // Wait for the acquirer callback; fall back to the status endpoint.
+    await new Promise((resolve) => {
+      waiters.set(order.pay_id, resolve);
+      setTimeout(resolve, 6_000);
+    });
+    waiters.delete(order.pay_id);
+    await syncPayment(order);
+
+    if (order.status === 'paid') cart.order_id = order.order_id;
+    if (order.status === 'awaiting_payment') order.status = 'payment_pending';
+    return toolJson(orderView(order));
+  }
+
+  async function payWithSolana(order, cart, paymentMandate) {
+    const problem = checkSolanaMandate(paymentMandate, cart);
+    if (problem) return toolJson({ error: 'payment_rejected', reason: problem }, true);
+    const signature = paymentMandate.settlement?.signature;
+    if (usedSignatures.has(signature)) return toolJson({ error: 'payment_rejected', reason: 'This transaction was already used for another order' }, true);
+
+    let proof;
+    try {
+      proof = await verifyTransfer(signature, {
+        to: solanaAddress,
+        minLamports: cart.solana.lamports,
+        memo: `mindoba:${paymentMandate.mandate.id}`,
+      });
+    } catch (error) {
+      return toolJson({ error: 'verification_unavailable', reason: `Devnet could not be reached: ${error.message}. Nothing was changed; try again.` }, true);
+    }
+    if (!proof.ok) return toolJson({ error: 'payment_rejected', reason: `On-chain check failed: ${proof.reason}` }, true);
+
+    usedMandates.add(paymentMandate.mandate.id);
+    usedSignatures.add(signature);
+    order.solana = { signature, explorer_url: explorerTx(signature), lamports: proof.lamports, payer: proof.from, slot: proof.slot };
+    order.payment_status = 'Succeeded';
+    orders.set(order.order_id, order);
+    markPaid(order);
+    cart.order_id = order.order_id;
+    return toolJson(orderView(order));
+  }
 
   // ---- MCP tools ----
   function buildMcpServer() {
@@ -136,7 +227,7 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
       'create_checkout',
       {
         description:
-          'Builds a cart and returns it as a Cart Mandate signed by the shop: fixed items, prices, delivery fee, total and delivery date. Nothing is charged. The cart expires in 15 minutes.',
+          'Builds a cart and returns it as a Cart Mandate signed by the shop: fixed items, prices, delivery fee, total and delivery date, plus the amount and wallet for paying on Solana Devnet. Nothing is charged. The cart expires in 15 minutes.',
         inputSchema: {
           items: z.array(z.object({ sku: z.string(), qty: z.number().int().positive() })).min(1),
         },
@@ -159,6 +250,7 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
         }
         const subtotal = round(lines.reduce((sum, line) => sum + line.line_total, 0));
         const deliveryFee = subtotal >= catalog.free_delivery_from ? 0 : catalog.delivery_fee;
+        const total = round(subtotal + deliveryFee);
         const cart = {
           type: 'CartMandate',
           cart_id: newId('cart'),
@@ -167,8 +259,10 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
           items: lines.map(({ delivery_days: _days, ...line }) => line),
           subtotal,
           delivery_fee: deliveryFee,
-          total: round(subtotal + deliveryFee),
+          total,
           currency: 'GEL',
+          // What the shop accepts on the Solana rail for this cart. Signed with the rest of the cart.
+          solana: solanaAddress ? { network: 'solana-devnet', pay_to: solanaAddress, lamports: gelToLamports(total) } : null,
           deliver_by: addDays(Math.max(...lines.map((line) => line.delivery_days))),
           created_at: new Date().toISOString(),
           expires_at: new Date(Date.now() + CART_TTL_MS).toISOString(),
@@ -182,11 +276,15 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
       'complete_checkout',
       {
         description:
-          'Pays for a cart. Requires the signed Payment Mandate issued by the Mindoba Guard for exactly this cart. Returns the order with its payment status: paid, payment_failed (with the reason) or payment_pending.',
+          'Pays for a cart. Requires the whole payment_mandate object returned by request_payment_authorization, passed unchanged (on the Solana rail it also carries the settlement transaction, which the shop verifies on chain). Returns the order with its payment status: paid, payment_failed (with the reason) or payment_pending.',
         inputSchema: {
           cart_id: z.string(),
           payment_mandate: z
-            .object({ mandate: z.record(z.string(), z.any()), signature: z.string() })
+            .object({
+              mandate: z.record(z.string(), z.any()),
+              signature: z.string(),
+              settlement: z.record(z.string(), z.any()).optional(),
+            })
             .describe('The object returned by request_payment_authorization, passed unchanged'),
         },
       },
@@ -199,53 +297,25 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
           if (products.get(item.sku).stock < item.qty) return toolJson({ error: 'out_of_stock', sku: item.sku }, true);
         }
 
+        const rail = paymentMandate.mandate?.rail === 'solana-devnet' ? 'solana-devnet' : 'tbc-card';
         const order = {
           order_id: newId('ord'),
           cart_id: cartId,
+          rail,
           status: 'awaiting_payment',
           items: cart.items,
           total: cart.total,
           deliver_by: cart.deliver_by,
           created_at: new Date().toISOString(),
         };
-
-        const created = await bank('/v1/tpay/payments', {
-          method: 'POST',
-          body: {
-            amount: { currency: 'GEL', total: cart.total },
-            callbackUrl: `${url(merchantId)}/webhooks/payment`,
-            merchantPaymentId: order.order_id,
-            description: `${catalog.name} ${order.order_id}`,
-            agentMandate: paymentMandate,
-          },
-        });
-        if (!created.ok) {
-          // The acquirer refused to start the payment (for example a forged or reused mandate).
-          return toolJson({ error: 'payment_rejected', reason: created.data.message || created.data.error }, true);
-        }
-
-        order.pay_id = created.data.payId;
-        order.payment_status = created.data.status;
-        orders.set(order.order_id, order);
-
-        // Wait for the acquirer callback; fall back to the status endpoint.
-        await new Promise((resolve) => {
-          waiters.set(order.pay_id, resolve);
-          setTimeout(resolve, 6_000);
-        });
-        waiters.delete(order.pay_id);
-        await syncPayment(order);
-
-        if (order.status === 'paid') cart.order_id = order.order_id;
-        if (order.status === 'awaiting_payment') order.status = 'payment_pending';
-        return toolJson(orderView(order));
+        return rail === 'solana-devnet' ? payWithSolana(order, cart, paymentMandate) : payWithCard(order, cart, paymentMandate);
       },
     );
 
     server.registerTool(
       'get_order',
       {
-        description: 'Current state of an order: payment status re-checked with the acquirer, and delivery status.',
+        description: 'Current state of an order: payment status re-checked with the acquirer (or the Solana transaction), and delivery status.',
         inputSchema: { order_id: z.string() },
       },
       async ({ order_id: orderId }) => {
@@ -260,23 +330,32 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
       'request_refund',
       {
         description:
-          'Refunds a paid order in full to the original payment method. Allowed when the parcel is damaged, lost or late, or within 14 days of purchase.',
+          'Refunds a paid order in full to where the payment came from (the card, or the paying Solana wallet). Allowed when the parcel is damaged, lost or late, or within 14 days of purchase.',
         inputSchema: { order_id: z.string(), reason: z.string().describe('Why the refund is requested') },
       },
       async ({ order_id: orderId, reason }) => {
         const order = orders.get(orderId);
         if (!order) return toolJson({ error: 'order_not_found', order_id: orderId }, true);
         await syncPayment(order);
-        if (order.status !== 'paid') {
-          return toolJson({ error: 'not_refundable', status: order.status, order_id: orderId }, true);
+        if (order.status !== 'paid') return toolJson({ error: 'not_refundable', status: order.status, order_id: orderId }, true);
+
+        if (order.rail === 'solana-devnet') {
+          let signature;
+          try {
+            // Back to the wallet that paid, and nowhere else.
+            signature = await transferWithMemo(loadWallet(merchantId), order.solana.payer, order.solana.lamports, `mindoba-refund:${order.order_id}`);
+          } catch (error) {
+            return toolJson({ error: 'refund_failed', reason: `The Devnet refund transaction failed: ${error.message.split('\n')[0]}` }, true);
+          }
+          order.status = 'refunded';
+          order.payment_status = 'Returned';
+          order.refund = { amount: order.total, reason, at: new Date().toISOString(), solana_signature: signature, explorer_url: explorerTx(signature), lamports: order.solana.lamports };
+        } else {
+          const cancelled = await bank(`/v1/tpay/payments/${order.pay_id}/cancel`, { method: 'POST', body: { amount: order.total } });
+          if (!cancelled.ok) return toolJson({ error: 'refund_failed', reason: cancelled.data.detail || cancelled.data.message }, true);
+          await syncPayment(order);
+          order.refund = { amount: order.total, reason, at: new Date().toISOString() };
         }
-        const cancelled = await bank(`/v1/tpay/payments/${order.pay_id}/cancel`, {
-          method: 'POST',
-          body: { amount: order.total },
-        });
-        if (!cancelled.ok) return toolJson({ error: 'refund_failed', reason: cancelled.data.message }, true);
-        await syncPayment(order);
-        order.refund = { amount: order.total, reason, at: new Date().toISOString() };
         for (const item of order.items) products.get(item.sku).stock += item.qty;
         return toolJson(orderView(order));
       },
@@ -293,10 +372,56 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
   // Acquirer callback: only a payment id arrives, the status is fetched back.
   app.post('/webhooks/payment', async (req) => {
     const payId = req.body.PaymentId;
+    const linkFor = pendingLinks.get(payId);
+    if (linkFor) {
+      const { ok, data } = await bank(`/v1/tpay/payments/${payId}`);
+      if (ok && data.status === 'Succeeded' && data.recurringCard?.recId) {
+        savedCards.set(linkFor, { recId: data.recurringCard.recId, cardMask: data.recurringCard.cardMask });
+      }
+      pendingLinks.delete(payId);
+    }
     const order = [...orders.values()].find((o) => o.pay_id === payId);
     if (order) await syncPayment(order);
     waiters.get(payId)?.();
     return { received: true };
+  });
+
+  // Card linking: the user saves a card at this shop once, when signing the
+  // mandate (TPay saveCard). Later agent purchases charge it with /payments/execution.
+  app.post('/cards/link', async (req) => {
+    const mandateId = String(req.body.mandate_id || '');
+    if (!mandateId) throw new HttpError(400, 'mandate_required', 'mandate_id is required');
+    const created = await bank('/v1/tpay/payments', {
+      method: 'POST',
+      body: {
+        amount: { currency: 'GEL', total: 0 },
+        returnurl: `${url('console')}/`,
+        callbackUrl: `${url(merchantId)}/webhooks/payment`,
+        saveCard: true,
+        saveCardToDate: '1230',
+        merchantPaymentId: `link-${mandateId}`,
+        extra: mandateId.slice(0, 25),
+        description: 'Mindoba card link',
+        language: 'KA',
+      },
+    });
+    if (!created.ok) throw new HttpError(502, 'link_failed', created.data.detail || 'The acquirer refused the card link');
+    pendingLinks.set(created.data.payId, mandateId);
+    return { pay_id: created.data.payId, approval_url: created.data.links.find((link) => link.rel === 'approval_url')?.uri };
+  });
+
+  app.get('/cards/status', (req) => {
+    const card = savedCards.get(req.query.mandate);
+    return { linked: Boolean(card), card_mask: card?.cardMask || null };
+  });
+
+  app.post('/cards/unlink', async (req) => {
+    const card = savedCards.get(req.body.mandate_id);
+    if (card) {
+      await bank(`/v1/tpay/payments/${card.recId}/delete`, { method: 'POST', body: {} });
+      savedCards.delete(req.body.mandate_id);
+    }
+    return { unlinked: Boolean(card) };
   });
 
   // Demo controls: shop state and a simulated courier update.
@@ -304,6 +429,7 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
     merchant_id: merchantId,
     name: catalog.name,
     city: catalog.city,
+    solana_address: solanaAddress,
     orders: [...orders.values()].map(orderView).reverse(),
   }));
 

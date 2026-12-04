@@ -27,6 +27,7 @@ import { serveMcp, connectMcp, toolJson, parseToolResult } from '../../shared/mc
 import { createAuditLog } from './audit.mjs';
 import { evaluate, validateMandate } from './policy.mjs';
 import { sanitize, scanText } from './scanner.mjs';
+import { loadWallet, walletAddresses, gelToLamports, transferWithMemo, verifyTransfer, balanceOf, explorerTx, explorerAddress, lamportsToSol, LAMPORTS_PER_GEL } from '../../shared/solana.mjs';
 
 const GUARD = 'mindoba-guard';
 
@@ -43,6 +44,78 @@ export async function start() {
   const quarantine = new Map(); // sku -> incident
   const subscribers = new Set();
   const upstream = new Map(); // merchant id -> MCP client
+  const solanaAddresses = walletAddresses(); // registered Devnet wallets: payer and one per shop
+  let solanaBalance = { at: 0, lamports: null, error: null };
+
+  async function payerBalance() {
+    if (!solanaAddresses.payer) return null;
+    if (Date.now() - solanaBalance.at > 8_000) {
+      try {
+        solanaBalance = { at: Date.now(), lamports: await balanceOf(solanaAddresses.payer), error: null };
+      } catch (error) {
+        solanaBalance = { at: Date.now(), lamports: solanaBalance.lamports, error: error.message.split('\n')[0] };
+      }
+    }
+    return {
+      network: 'solana-devnet',
+      payer: solanaAddresses.payer,
+      explorer_url: explorerAddress(solanaAddresses.payer),
+      balance_sol: solanaBalance.lamports === null ? null : lamportsToSol(solanaBalance.lamports),
+      lamports_per_gel: LAMPORTS_PER_GEL,
+      error: solanaBalance.error,
+    };
+  }
+
+  /** Solana rail: the Guard reads the shop's claimed transaction back from the chain itself. */
+  async function reconcileSolana(mandateId, merchantId, tool, order) {
+    const authorization = [...authorizations.values()].find((a) => a.solana_signature && a.solana_signature === order.solana?.signature);
+    if (tool === 'request_refund' && order.refund?.solana_signature) {
+      const paid = [...authorizations.values()].find((a) => a.order_id === order.order_id);
+      if (!paid) return null;
+      const proof = await verifyTransfer(order.refund.solana_signature, {
+        to: solanaAddresses.payer,
+        from: solanaAddresses[merchantId],
+        minLamports: paid.lamports,
+        memo: `mindoba-refund:${order.order_id}`,
+      });
+      if (!proof.ok) {
+        audit.record('guard', 'status_mismatch', mandateId, { order_id: order.order_id, merchant_says: 'refunded', bank_says: `Solana: ${proof.reason}` });
+        return 'Succeeded';
+      }
+      paid.state = 'refunded';
+      solanaBalance.at = 0;
+      audit.record('guard', 'refund_verified', mandateId, {
+        order_id: order.order_id,
+        amount: paid.amount,
+        rail: 'solana-devnet',
+        signature: order.refund.solana_signature,
+        explorer_url: explorerTx(order.refund.solana_signature),
+      });
+      return 'Returned';
+    }
+    if (!authorization || authorization.mandate_id !== mandateId) return null;
+    const proof = await verifyTransfer(authorization.solana_signature, {
+      to: solanaAddresses[merchantId],
+      from: solanaAddresses.payer,
+      minLamports: authorization.lamports,
+      memo: `mindoba:${authorization.id}`,
+    });
+    if (!proof.ok) return null;
+    if (!authorization.order_id) {
+      authorization.order_id = order.order_id;
+      solanaBalance.at = 0;
+      audit.record('guard', 'payment_verified', mandateId, {
+        rail: 'solana-devnet',
+        bank_status: 'Succeeded',
+        amount: authorization.amount,
+        cart_id: authorization.cart_id,
+        pay_id: authorization.solana_signature,
+        explorer_url: explorerTx(authorization.solana_signature),
+        slot: proof.slot,
+      });
+    }
+    return authorization.state === 'refunded' ? 'Returned' : 'Succeeded';
+  }
 
   audit.subscribe((entry) => broadcast({ kind: 'audit', entry }));
 
@@ -142,6 +215,7 @@ export async function start() {
       merchant_id: cart.merchant_id,
       amount: cart.total,
       currency: cart.currency,
+      rail: record.mandate.payment_rail,
       approved_by: approvedBy,
       issued_at: new Date().toISOString(),
       expires_at: new Date(Date.now() + PAYMENT_MANDATE_TTL_MS).toISOString(),
@@ -152,6 +226,7 @@ export async function start() {
       cart_id: cart.cart_id,
       merchant_id: cart.merchant_id,
       amount: cart.total,
+      rail: mandate.rail,
       state: 'issued',
       approved_by: approvedBy,
       expires_at: mandate.expires_at,
@@ -176,7 +251,74 @@ export async function start() {
       quarantinedSkus: new Set(quarantine.keys()),
       alreadyAuthorized: [...authorizations.values()].some((a) => a.cart_id === cartEntry.cart.cart_id && isLive(a)),
       authorizationCount: record.authorizationRequests,
+      solana: {
+        registeredAddress: solanaAddresses[cartEntry.cart.merchant_id],
+        expectedLamports: gelToLamports(cartEntry.cart.total),
+      },
     });
+  }
+
+  /**
+   * Solana rail: the Guard holds the user's Devnet spending wallet. After the
+   * policy (or the human) has said yes, it sends the amount the shop quoted to
+   * the shop's registered wallet. The memo ties the transfer to the Payment Mandate.
+   */
+  async function settleOnSolana(record, cartEntry, signed) {
+    const { cart } = cartEntry;
+    const authorization = authorizations.get(signed.mandate.id);
+    try {
+      // Checked first so that an empty wallet gives a plain reason instead of a simulation error.
+      const available = await balanceOf(solanaAddresses.payer);
+      const needed = cart.solana.lamports + 10_000; // the transfer plus the network fee
+      if (available < needed) {
+        throw new Error(`საფულეზე არ არის საკმარისი სატესტო SOL: საჭიროა ${lamportsToSol(needed)} SOL, არის ${lamportsToSol(available)} SOL`);
+      }
+      const signature = await transferWithMemo(loadWallet('payer'), cart.solana.pay_to, cart.solana.lamports, `mindoba:${signed.mandate.id}`);
+      authorization.state = 'succeeded';
+      authorization.solana_signature = signature;
+      authorization.lamports = cart.solana.lamports;
+      audit.record('guard', 'solana_payment_sent', record.mandate.id, {
+        payment_mandate_id: signed.mandate.id,
+        cart_id: cart.cart_id,
+        amount: cart.total,
+        lamports: cart.solana.lamports,
+        to: cart.solana.pay_to,
+        signature,
+        explorer_url: explorerTx(signature),
+      });
+      return {
+        ...signed,
+        settlement: { rail: 'solana-devnet', signature, explorer_url: explorerTx(signature), lamports: cart.solana.lamports, pay_to: cart.solana.pay_to },
+      };
+    } catch (error) {
+      authorization.state = 'failed';
+      const reason = error.message.split('\n')[0];
+      audit.record('guard', 'solana_payment_failed', record.mandate.id, { payment_mandate_id: signed.mandate.id, cart_id: cart.cart_id, reason });
+      return { failed: true, reason };
+    }
+  }
+
+  /** Issues the Payment Mandate and, on the Solana rail, settles it on chain. */
+  async function authorized(record, cartEntry, approvedBy, humanNote) {
+    let paymentMandate = issuePaymentMandate(record, cartEntry, approvedBy);
+    if (record.mandate.payment_rail === 'solana-devnet') {
+      paymentMandate = await settleOnSolana(record, cartEntry, paymentMandate);
+      if (paymentMandate.failed) {
+        return {
+          status: 'payment_failed',
+          rail: 'solana-devnet',
+          reason: paymentMandate.reason,
+          note: 'Solana Devnet-ზე ტრანზაქცია ვერ შესრულდა. თანხა არ გადარიცხულა და ბიუჯეტი არ შემცირებულა.',
+        };
+      }
+    }
+    return {
+      status: 'authorized',
+      approved_by: approvedBy,
+      rail: record.mandate.payment_rail,
+      ...(humanNote !== undefined ? { human_note: humanNote } : {}),
+      payment_mandate: paymentMandate,
+    };
   }
 
   /** The single decision point for every payment. */
@@ -205,9 +347,7 @@ export async function start() {
       audit.record('guard', 'payment_denied', mandateId, { cart_id: cartId, reasons: result.reasons });
       return { status: 'denied', reasons: result.reasons, note: 'ეს უარი საბოლოოა და ადამიანის დასტურით არ იცვლება.' };
     }
-    if (result.decision === 'allow') {
-      return { status: 'authorized', approved_by: 'policy', payment_mandate: issuePaymentMandate(record, cartEntry, 'policy') };
-    }
+    if (result.decision === 'allow') return authorized(record, cartEntry, 'policy');
 
     // escalate: stop here and wait for a signed human decision
     const approval = {
@@ -244,12 +384,7 @@ export async function start() {
       audit.record('guard', 'payment_denied', mandateId, { cart_id: cartId, reasons: recheck.reasons });
       return { status: 'denied', reasons: recheck.reasons };
     }
-    return {
-      status: 'authorized',
-      approved_by: 'human',
-      human_note: decision.note || null,
-      payment_mandate: issuePaymentMandate(record, cartEntry, 'human'),
-    };
+    return authorized(record, cartEntry, 'human', decision.note || null);
   }
 
   const approvalView = ({ resolve: _resolve, ...rest }) => rest;
@@ -325,7 +460,15 @@ export async function start() {
       if (!signatureValid) audit.record('guard', 'cart_signature_invalid', mandateId, { merchant_id: merchantId, cart_id: clean.cart.cart_id });
     }
 
-    if (clean.order_id && clean.pay_id) {
+    if (clean.order_id && clean.rail === 'solana-devnet') {
+      orders.set(clean.order_id, { mandate_id: mandateId, merchant_id: merchantId, rail: 'solana-devnet' });
+      try {
+        const verified = await reconcileSolana(mandateId, merchantId, tool, clean);
+        if (verified) clean.guard_verified_payment_status = verified;
+      } catch (error) {
+        clean.guard_note = `Devnet-ზე გადამოწმება ვერ მოხერხდა: ${error.message.split('\n')[0]}`;
+      }
+    } else if (clean.order_id && clean.pay_id) {
       orders.set(clean.order_id, { mandate_id: mandateId, merchant_id: merchantId, pay_id: clean.pay_id });
       const verified = await reconcile(clean.pay_id, clean.status);
       if (verified) clean.guard_verified_payment_status = verified.status;
@@ -441,11 +584,14 @@ export async function start() {
     return { ok: true };
   });
 
-  app.get('/state', (req) => {
+  app.get('/solana', () => payerBalance());
+
+  app.get('/state', async (req) => {
     const mandateId = req.query.mandate;
     const record = mandates.get(mandateId);
     return {
       mandate: record ? mandateView(record) : null,
+      solana: record?.mandate.payment_rail === 'solana-devnet' ? await payerBalance() : null,
       approvals: [...approvals.values()].filter((a) => !mandateId || a.mandate_id === mandateId).map(approvalView).reverse(),
       authorizations: [...authorizations.values()].filter((a) => !mandateId || a.mandate_id === mandateId).reverse(),
       quarantine: [...quarantine.entries()].map(([sku, incident]) => ({ sku, merchant_id: incident.merchant_id, rules: incident.findings.map((f) => f.rule) })),

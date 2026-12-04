@@ -13,6 +13,7 @@ const money = (n) => `${Number(n).toFixed(2)} ₾`;
  * @param {Set<string>} input.quarantinedSkus
  * @param {boolean} input.alreadyAuthorized  a live authorization exists for this cart
  * @param {number} input.authorizationCount  how many times the agent has asked under this mandate
+ * @param {{registeredAddress?: string, expectedLamports?: number}} [input.solana]  used when mandate.payment_rail is solana-devnet
  * @param {number} [input.now]
  */
 export function evaluate({
@@ -23,6 +24,7 @@ export function evaluate({
   quarantinedSkus = new Set(),
   alreadyAuthorized = false,
   authorizationCount = 0,
+  solana = {},
   now = Date.now(),
 }) {
   const checks = [];
@@ -79,6 +81,23 @@ export function evaluate({
     `ავტორიზაციის მოთხოვნა ${authorizationCount + 1} / ${mandate.max_authorizations}`,
   );
 
+  // On the Solana rail the Guard pays what the shop quoted, so the quote itself is checked:
+  // the wallet must be the shop's registered one and the amount must follow the fixed rate.
+  if (mandate.payment_rail === 'solana-devnet') {
+    check(
+      'solana_payee',
+      'deny',
+      Boolean(cart.solana) && cart.solana.pay_to === solana.registeredAddress,
+      cart.solana?.pay_to === solana.registeredAddress ? 'Solana საფულე ემთხვევა მაღაზიის რეგისტრირებულ მისამართს' : 'კალათაში მითითებული Solana საფულე მაღაზიის რეგისტრირებული მისამართი არ არის',
+    );
+    check(
+      'solana_amount',
+      'deny',
+      Boolean(cart.solana) && cart.solana.lamports === solana.expectedLamports,
+      `Solana-ზე გადასახდელი ${cart.solana?.lamports ?? '?'} lamports, კურსით უნდა იყოს ${solana.expectedLamports}`,
+    );
+  }
+
   // ---- Soft limits: a failure here stops the agent and asks the human ----
   const remaining = mandate.budget_total - committed;
   check(
@@ -128,5 +147,6 @@ export function validateMandate(mandate) {
     problems.push('allowed_merchants must not be empty');
   }
   if (Number.isNaN(Date.parse(mandate.valid_until))) problems.push('valid_until must be a date');
+  if (!['tbc-card', 'solana-devnet'].includes(mandate.payment_rail)) problems.push('payment_rail must be tbc-card or solana-devnet');
   return problems;
 }

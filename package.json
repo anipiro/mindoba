@@ -10,11 +10,14 @@
   "scripts": {
     "start": "node scripts/start.mjs",
     "test": "node --test --test-concurrency=1 test/unit.test.mjs test/e2e.test.mjs",
-    "redteam": "node scripts/redteam.mjs"
+    "redteam": "node scripts/redteam.mjs",
+    "solana:setup": "node scripts/solana-setup.mjs",
+    "solana:check": "node scripts/solana-check.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@solana/web3.js": "^1.99.0",
     "zod": "^4.6.7"
   }
 }

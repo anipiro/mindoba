@@ -63,6 +63,11 @@ function renderMandateForm(error = '') {
       <div class="choices">${state.merchants
         .map((m) => `<label><input type="checkbox" name="merchant" value="${m.id}" checked ${m.online ? '' : 'disabled'}>${esc(m.name)} (${esc(m.city || 'გათიშულია')})</label>`)
         .join('')}</div>
+      <p>გადახდის არხი:</p>
+      <div class="choices">
+        <label><input type="radio" name="payment_rail" value="tbc-card" checked>TBC ბარათი (სატესტო)</label>
+        <label><input type="radio" name="payment_rail" value="solana-devnet">Solana Devnet (სატესტო SOL)</label>
+      </div>
       <p>არაუმეტეს <input type="number" class="narrow" name="max_quantity" value="1" min="1" max="20" aria-label="ნივთების რაოდენობა"> ნივთისა,
         მიწოდებით <input type="date" name="deliver_by" value="${inThreeDays}" aria-label="მიწოდების ვადა">-მდე.
         მინდობილობა მოქმედებს <input type="number" class="narrow" name="valid_days" value="7" min="1" max="90" aria-label="მოქმედების ვადა დღეებში"> დღე.</p>
@@ -89,6 +94,7 @@ function renderMandate() {
       <p>სულ არაუმეტეს <strong class="amount">${gel(m.budget_total)}</strong>-ისა. <strong class="amount">${gel(m.auto_approve_limit)}</strong>-მდე დაუკითხავად, მეტზე ჩემი დასტურით.</p>
       <p>კატეგორიები: <strong>${m.allowed_categories.map((c) => CATEGORIES[c] || c).join(', ')}</strong></p>
       <p>მაღაზიები: <strong>${m.allowed_merchants.map((id) => esc(state.merchants.find((s) => s.id === id)?.name || id)).join(', ')}</strong></p>
+      <p>გადახდის არხი: <strong>${m.payment_rail === 'solana-devnet' ? 'Solana Devnet' : `TBC ბარათი ${esc(state.mandate?.linked_cards?.[0]?.card_mask || '')}`}</strong></p>
       <p>არაუმეტეს <strong>${m.max_quantity}</strong> ნივთისა${m.deliver_by ? `, მიწოდებით <strong>${esc(m.deliver_by)}</strong>-მდე` : ''}.
         მოქმედებს <strong>${esc(m.valid_until.slice(0, 10))}</strong>-მდე.</p>
     </div>
@@ -131,6 +137,7 @@ async function signMandate(event) {
     deliver_by: form.get('deliver_by') || null,
     allowed_categories: form.getAll('category'),
     allowed_merchants: form.getAll('merchant'),
+    payment_rail: form.get('payment_rail'),
   };
   if (body.allowed_categories.length === 0 || body.allowed_merchants.length === 0) {
     return renderMandateForm('აირჩიეთ მინიმუმ ერთი კატეგორია და ერთი მაღაზია.');
@@ -175,6 +182,7 @@ const AUTH_STATUS = {
   denied: ['უარყოფილია', 'blocked'],
   rejected_by_human: ['თქვენ უარი თქვით', 'blocked'],
   approval_timeout: ['პასუხი დროზე არ მოვიდა', 'blocked'],
+  payment_failed: ['Solana ტრანზაქცია ვერ შესრულდა', 'blocked'],
 };
 
 function describeStep(call, result) {
@@ -205,7 +213,8 @@ function describeStep(call, result) {
   if (bare === 'request_payment_authorization') {
     const [label, tone] = AUTH_STATUS[data.status] || [data.status, ''];
     const by = data.approved_by === 'human' ? ' თქვენი დასტურით' : data.approved_by === 'policy' ? ' წესებით' : '';
-    return { who, action, outcome: label + by, tone };
+    const onChain = data.status === 'authorized' && data.rail === 'solana-devnet' ? ', გადახდილია Solana-ზე' : '';
+    return { who, action, outcome: label + by + onChain, tone };
   }
   if (data.status && ORDER_STATUS[data.status]) {
     const [label, tone] = ORDER_STATUS[data.status];
@@ -354,12 +363,20 @@ const AUDIT = {
   human_approved: ['user', (d) => `თქვენ დაადასტურეთ ${gel(d.total)}`, (d) => d.note],
   human_rejected: ['user', (d) => `თქვენ უარი თქვით ${gel(d.total)}-ზე`, (d) => d.note],
   human_approval_timeout: ['stop', () => 'დასტური დროზე არ მოვიდა, გადახდა არ შესრულდა'],
-  payment_verified: ['go', (d) => `ბანკში გადამოწმდა: ${d.bank_status}, ${gel(d.amount)}`, (d) => `${d.pay_id}${d.result_code ? `, ${d.result_code}` : ''}`],
-  refund_verified: ['go', (d) => `თანხა დაბრუნდა: ${gel(d.amount)}`, (d) => d.order_id],
+  payment_verified: [
+    'go',
+    (d) => (d.rail === 'solana-devnet' ? `Solana Devnet-ზე გადამოწმდა: ${gel(d.amount)}` : `ბანკში გადამოწმდა: ${d.bank_status}, ${gel(d.amount)}`),
+    (d) => (d.explorer_url ? chainLink(d.pay_id, d.explorer_url) : esc(`${d.pay_id}${d.result_code ? `, ${d.result_code}` : ''}`)),
+    true,
+  ],
+  solana_payment_sent: ['go', (d) => `Guard-მა გადარიცხა Solana Devnet-ზე: ${gel(d.amount)}`, (d) => `${(d.lamports / 1e9).toFixed(4)} SOL, ${chainLink(d.signature, d.explorer_url)}`, true],
+  solana_payment_failed: ['stop', () => 'Solana ტრანზაქცია ვერ შესრულდა', (d) => d.reason],
+  refund_verified: ['go', (d) => `თანხა დაბრუნდა: ${gel(d.amount)}`, (d) => (d.explorer_url ? chainLink(d.signature, d.explorer_url) : esc(d.order_id)), true],
   status_mismatch: ['stop', () => 'მაღაზიისა და ბანკის სტატუსი არ ემთხვევა', (d) => `მაღაზია: ${d.merchant_says}, ბანკი: ${d.bank_says}`],
   cart_signature_invalid: ['stop', () => 'კალათის ხელმოწერა არასწორია'],
   merchant_unreachable: ['stop', () => 'მაღაზია არ პასუხობს', (d) => shopName(d.merchant_id)],
 };
+const chainLink = (signature, href) => `<a class="chain-link" href="${esc(href)}" target="_blank" rel="noopener">${esc(String(signature).slice(0, 10))}…${esc(String(signature).slice(-6))} Explorer-ზე</a>`;
 const ACTORS = { user: 'მომხმარებელი', agent: 'აგენტი', guard: 'Guard' };
 const shopName = (id) => state.merchants.find((m) => m.id === id)?.name || id || '';
 
@@ -405,6 +422,28 @@ const PAYMENT_STATUS = {
 const DELIVERY = { preparing: 'მზადდება', shipped: 'გზაშია', delivered: 'ჩაბარებულია', damaged: 'დაზიანებული მოვიდა', lost: 'დაიკარგა' };
 const OUTCOMES = { approve: 'დაადასტუროს', decline: 'უარყოს', timeout: 'დააყოვნოს 20 წამით' };
 
+function solanaBlock() {
+  const sol = state.guard?.solana;
+  if (!sol) return '';
+  const sent = state.audit.filter((e) => e.type === 'solana_payment_sent' || (e.type === 'refund_verified' && e.data.explorer_url));
+  return `<div class="panel-block">
+      <h3>Solana Devnet</h3>
+      <p class="hint">Guard-ის საფულეზეა ${sol.balance_sol === null ? '…' : `${sol.balance_sol.toFixed(4)} სატესტო SOL`}. პირობითი კურსი: 1 ₾ = ${(sol.lamports_per_gel / 1e9).toFixed(4)} SOL. ${sol.error ? `Devnet არ პასუხობს: ${esc(sol.error)}` : ''}</p>
+      <p class="row-sub"><a class="chain-link" href="${esc(sol.explorer_url)}" target="_blank" rel="noopener">${esc(sol.payer.slice(0, 8))}…${esc(sol.payer.slice(-6))} Explorer-ზე</a></p>
+      ${
+        sent.length
+          ? `<ul class="rows" style="margin-top:10px">${[...sent]
+              .reverse()
+              .map(
+                (e) => `<li><div class="row-head"><span>${gel(e.data.amount)}</span><span class="status status-good">${e.type === 'refund_verified' ? 'დაბრუნებული' : 'გადარიცხული'}</span></div>
+                  <div class="row-sub">${chainLink(e.data.signature, e.data.explorer_url)}, ${time(e.ts)}</div></li>`,
+              )
+              .join('')}</ul>`
+          : '<p class="ledger-empty" style="margin-top:8px">ტრანზაქცია ჯერ არ ყოფილა.</p>'
+      }
+    </div>`;
+}
+
 function renderMoney() {
   const bank = state.bank;
   const orders = state.shops.flatMap((shop) => shop.orders.map((order) => ({ ...order, shop: shop.name })));
@@ -416,8 +455,9 @@ function renderMoney() {
         .map(([id, label]) => `<button class="btn btn-quiet btn-small" data-outcome="${id}" aria-pressed="${bank?.nextOutcome === id}">${label}</button>`)
         .join('')}</div>
     </div>
+    ${solanaBlock()}
     <div class="panel-block">
-      <h3>გადახდები</h3>
+      <h3>ბარათით გადახდები</h3>
       ${
         bank?.payments.length
           ? `<ul class="rows">${bank.payments

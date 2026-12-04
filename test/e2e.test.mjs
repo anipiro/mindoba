@@ -193,12 +193,14 @@ test('an approval that is not signed by the user is rejected', async () => {
 });
 
 test('a forged or reused Payment Mandate is stopped by the Guard and by the acquirer', async () => {
-  const { use } = await grant();
+  const { use, mandateId } = await grant();
   const { cart } = await use('eleqtroni__create_checkout', { items: [{ sku: 'EL-JBL-T520', qty: 1 }] });
   const forgedKey = crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' });
   const mandate = {
     type: 'PaymentMandate',
     id: newId('pm'),
+    intent_mandate_id: mandateId,
+    rail: 'tbc-card',
     cart_id: cart.cart_id,
     merchant_id: 'eleqtroni',
     amount: cart.total,
@@ -238,7 +240,7 @@ test('a declined payment releases the budget and the same cart can be authorized
   const auth = await use('request_payment_authorization', { cart_id: cart.cart_id, justification: 'ok' });
   const failed = await use('eleqtroni__complete_checkout', { cart_id: cart.cart_id, payment_mandate: auth.payment_mandate });
   assert.equal(failed.status, 'payment_failed');
-  assert.equal(failed.payment_result, 'declined_by_issuer');
+  assert.equal(failed.payment_result, 'decline_general');
   assert.equal(failed.guard_verified_payment_status, 'Failed');
   assert.equal((await guardState(mandateId)).mandate.committed, 0);
 
@@ -270,6 +272,36 @@ test('refund: a damaged parcel is refunded and the budget comes back', async () 
   const stranger = await grant();
   const peek = await stranger.use('eleqtroni__get_order', { order_id: order.order_id });
   assert.equal(peek.error, 'blocked_by_guard');
+});
+
+test('card rail follows TPay: the card is saved at signing, the agent purchase is a merchant-initiated execution', async () => {
+  const { mandateId, use } = await grant();
+  for (const shop of ['eleqtroni', 'iafi-teqnika']) {
+    assert.equal((await call(`${url(shop)}/cards/status?mandate=${mandateId}`)).data.linked, true, shop);
+  }
+  const { cart } = await use('iafi-teqnika__create_checkout', { items: [{ sku: 'IT-JBL-T520', qty: 1 }] });
+  const auth = await use('request_payment_authorization', { cart_id: cart.cart_id, justification: 'ok' });
+  assert.equal(auth.payment_mandate.mandate.rail, 'tbc-card');
+  const order = await use('iafi-teqnika__complete_checkout', { cart_id: cart.cart_id, payment_mandate: auth.payment_mandate });
+  assert.equal(order.status, 'paid');
+  const payment = (await call(`${url('bank')}/admin/state`)).data.payments.find((p) => p.payId === order.pay_id);
+  assert.equal(payment.initiator, 'Merchant');
+  assert.ok(payment.recurringCard.recId);
+  assert.equal(payment.resultCode, 'approved');
+
+  // A shop where the user linked no card for this mandate cannot charge it.
+  const other = await grant({ allowed_merchants: ['eleqtroni'] });
+  assert.equal((await call(`${url('iafi-teqnika')}/cards/status?mandate=${other.mandateId}`)).data.linked, false);
+});
+
+test('Solana rail: a mandate can be signed for Devnet and the cart carries the shop quote', async () => {
+  const { use } = await grant({ payment_rail: 'solana-devnet' });
+  const mandate = (await use('get_mandate', {})).mandate;
+  assert.equal(mandate.payment_rail, 'solana-devnet');
+  const { cart } = await use('eleqtroni__create_checkout', { items: [{ sku: 'EL-JBL-T520', qty: 1 }] });
+  assert.equal(cart.solana.network, 'solana-devnet');
+  assert.equal(cart.solana.lamports, 15_400_000);
+  assert.match(cart.solana.pay_to, /^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
 });
 
 test('a revoked mandate stops the agent at once', async () => {

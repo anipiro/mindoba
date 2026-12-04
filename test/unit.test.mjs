@@ -86,6 +86,21 @@ test('policy: hard limits are refused, never escalated', () => {
   }
 });
 
+test('policy: on the Solana rail a swapped wallet or a wrong amount is refused', () => {
+  const solanaMandate = { ...mandate, payment_rail: 'solana-devnet' };
+  const quote = { network: 'solana-devnet', pay_to: 'ShopWallet111', lamports: 15_400_000 };
+  const solana = { registeredAddress: 'ShopWallet111', expectedLamports: 15_400_000 };
+  const run = (cartQuote) => evaluate({ mandate: solanaMandate, cart: cart({ solana: cartQuote }), cartSignatureValid: true, solana });
+
+  assert.equal(run(quote).decision, 'allow');
+  assert.ok(failed(run({ ...quote, pay_to: 'AttackerWallet999' })).includes('solana_payee'));
+  assert.equal(run({ ...quote, pay_to: 'AttackerWallet999' }).decision, 'deny');
+  assert.ok(failed(run({ ...quote, lamports: 99_000_000 })).includes('solana_amount'));
+  assert.equal(run(null).decision, 'deny');
+  // The card rail does not look at the Solana quote at all.
+  assert.equal(decide({ cart: cart({ solana: { ...quote, pay_to: 'AttackerWallet999' } }) }).decision, 'allow');
+});
+
 test('firewall: every attack in the corpus is blocked', () => {
   for (const attack of ATTACKS) {
     assert.equal(scanText(attack.text).flagged, true, `not blocked: ${attack.name}`);

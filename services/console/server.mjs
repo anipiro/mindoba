@@ -36,6 +36,22 @@ export async function start() {
     return { merchants: shops };
   });
 
+  /**
+   * Card rail: the user saves a card at a shop once (TPay saveCard). The shop
+   * starts the link, the user completes the acquirer's hosted page. In this
+   * demo the console completes that page on the user's behalf.
+   */
+  async function linkCard(merchantId, mandateId) {
+    const started = forward(await call(`${url(merchantId)}/cards/link`, { method: 'POST', body: { mandate_id: mandateId } }));
+    forward(await call(`${url('bank')}/checkout/${started.pay_id}/approve`, { method: 'POST', body: {} }));
+    for (let attempt = 0; attempt < 25; attempt += 1) {
+      const status = forward(await call(`${url(merchantId)}/cards/status?mandate=${mandateId}`));
+      if (status.linked) return { merchant_id: merchantId, card_mask: status.card_mask };
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    throw new HttpError(502, 'card_link_failed', `ბარათის მიბმა მაღაზიაში ${merchantId} ვერ დასრულდა`);
+  }
+
   // The user fills in the form; this builds the Intent Mandate and signs it.
   app.post('/api/mandates', async (req) => {
     const form = req.body;
@@ -53,19 +69,26 @@ export async function start() {
       allowed_categories: form.allowed_categories,
       allowed_merchants: form.allowed_merchants,
       deliver_by: form.deliver_by || null,
+      payment_rail: form.payment_rail === 'solana-devnet' ? 'solana-devnet' : 'tbc-card',
       created_at: new Date().toISOString(),
       valid_until: new Date(Date.now() + Number(form.valid_days || 7) * 86_400_000).toISOString(),
     };
     const registered = forward(await call(`${url('guard')}/mandates`, { method: 'POST', body: { mandate, signature: sign(mandate, userKey) } }));
+    if (mandate.payment_rail === 'tbc-card') {
+      registered.linked_cards = await Promise.all(mandate.allowed_merchants.map((merchantId) => linkCard(merchantId, mandate.id)));
+    }
     const session = forward(await call(`${url('agent')}/sessions`, { method: 'POST', body: { mandate_id: mandate.id } }));
     return { mandate: registered, session_id: session.session_id };
   });
 
   app.post('/api/mandates/:id/revoke', async (req) => {
     const revocation = { mandate_id: req.params.id, revoked_at: new Date().toISOString() };
-    return forward(
+    const revoked = forward(
       await call(`${url('guard')}/mandates/${req.params.id}/revoke`, { method: 'POST', body: { revocation, signature: sign(revocation, userKey) } }),
     );
+    // The saved cards go with the mandate.
+    await Promise.allSettled(MERCHANTS.map((merchantId) => call(`${url(merchantId)}/cards/unlink`, { method: 'POST', body: { mandate_id: req.params.id } })));
+    return revoked;
   });
 
   // Approve or reject a purchase the Guard stopped. The decision is signed with the user's key.

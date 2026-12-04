@@ -194,6 +194,8 @@ button, input, textarea, select { font: inherit; color: inherit; }
 
 /* ---- Conversation ---- */
 .talk { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 2px 6px 2px 2px; scrollbar-width: thin; }
+/* a long conversation must scroll, not squeeze its messages into each other */
+.talk > * { flex-shrink: 0; }
 .empty { color: var(--ink-soft); padding: 8px 4px; flex: 1; display: flex; flex-direction: column; }
 .how { list-style: none; counter-reset: how; margin: 16px 0 0; padding: 0; display: grid; gap: 8px; flex: 1; align-content: space-evenly; }
 .how li {
@@ -373,3 +375,6 @@ button, input, textarea, select { font: inherit; color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.chain-link { color: var(--stamp-deep); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; word-break: break-all; }
+.chain-link:hover { color: var(--stamp); }
