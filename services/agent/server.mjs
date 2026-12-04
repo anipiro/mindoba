@@ -80,6 +80,13 @@ export async function start() {
     req.on('close', () => current.subscribers.delete(push));
   });
 
+  // Same events as the stream, for clients behind a proxy that buffers event streams.
+  app.get('/sessions/:id/poll', (req) => {
+    const current = session(req.params.id);
+    const since = Number(req.query.since || 0);
+    return { busy: current.busy, events: current.events.filter((event) => event.seq > since) };
+  });
+
   app.get('/health', () => ({
     backend,
     model: process.env.AGENT_MODEL || (backend === 'api' ? 'claude-opus-5-5' : 'Claude'),

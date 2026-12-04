@@ -697,24 +697,43 @@ function refresh() {
   }, 80);
 }
 
+/**
+ * Live updates by polling. Event streams are not used for the conversation
+ * because some tunnels and proxies buffer them, which would freeze the page.
+ */
 function listen() {
-  const agent = new EventSource(`/svc/agent/sessions/${state.sessionId}/events`);
-  agent.onmessage = (message) => {
-    const event = JSON.parse(message.data);
-    if (event.type === 'turn_done') {
-      state.busy = false;
-      $('#send').disabled = false;
-    } else {
-      if (event.type === 'user_text') state.busy = true;
-      state.events.push(event);
+  let seen = 0;
+  let stopped = false;
+  const tick = async () => {
+    if (stopped) return;
+    try {
+      const { events } = await api(`/svc/agent/sessions/${state.sessionId}/poll?since=${seen}`);
+      let changed = false;
+      let needRefresh = false;
+      for (const event of events) {
+        seen = Math.max(seen, event.seq);
+        if (event.type === 'turn_done') {
+          state.busy = false;
+          $('#send').disabled = false;
+          needRefresh = true;
+        } else {
+          if (event.type === 'user_text') state.busy = true;
+          if (event.type === 'tool_result') needRefresh = true;
+          state.events.push(event);
+        }
+        changed = true;
+      }
+      if (changed) renderTalk();
+      if (needRefresh) refresh();
+    } catch {
+      // the next tick tries again
     }
-    renderTalk();
-    if (event.type === 'tool_result' || event.type === 'turn_done') refresh();
+    setTimeout(tick, state.busy ? 700 : 1500);
   };
-  new EventSource('/svc/guard/events').onmessage = refresh;
-  setInterval(refresh, 4000);
+  tick();
+  setInterval(refresh, 2500);
+  addEventListener('pagehide', () => (stopped = true));
 }
-
 // ---------- Engraved rosette (guilloche), used by the masthead and as the paper watermark ----------
 (() => {
   const rings = [];
