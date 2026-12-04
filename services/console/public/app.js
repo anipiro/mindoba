@@ -234,7 +234,11 @@ function pretty(text) {
 
 /** Minimal formatting for the agent's replies: paragraphs, bullet lists, bold. */
 function formatReply(text) {
-  const inline = (line) => esc(line).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  const inline = (line) =>
+    esc(line)
+      .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+      // [text](https://…) links, for example the Explorer link of a Devnet transaction
+      .replace(/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g, '<a class="chain-link" href="$2" target="_blank" rel="noopener">$1</a>');
   return text
     .trim()
     .split(/\n{2,}/)

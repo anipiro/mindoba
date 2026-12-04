@@ -2,7 +2,7 @@
 
 Listing: https://superteam.fun/earn/listing/solana-track-gaia-national-ai-hackathon-2026/
 
-Fill in the three items marked TODO before submitting.
+Fill in the two items marked TODO before submitting.
 
 ## Project overview
 
@@ -46,11 +46,16 @@ https://github.com/anipiro/mindoba (README has the architecture, the run instruc
 
 ## Demo video
 
-TODO: link to the video that shows the Solana rail and one failure scenario.
+TODO: upload `Mindoba-solana-demo.mp4` (with the voiceover from `docs/superteam-voiceover.md`) and paste the link. It shows the Solana rail, a blocked manipulation attempt, a purchase stopped for human approval, and a refund.
 
 ## On-chain verification
 
-TODO: paste a Devnet transaction signature or Explorer link from `npm run solana:check` (purchase and refund).
+Verified on 4 December 2026 with `npm run solana:check` (agent-side purchase, replay attempt, refund):
+
+- Purchase, 154 GEL = 0.0154 SOL, memo `mindoba:<payment mandate id>`: https://explorer.solana.com/tx/3bSks5DTfpQqryg82bNN6F4TXoDmCDekFzS33B26nV3DngqtQ6Pe9KAvJCpYQZuGd2GYvjgQyXT2brjEnh12tUp8?cluster=devnet
+- Refund to the paying wallet, memo `mindoba-refund:<order id>`: https://explorer.solana.com/tx/2af8rVbDZSCQCrXz8u4b7btwAVs9GrwUBAD4bnd5zJZjuSxmHqfNGiTDKAEsTw3AE8tCtJbuqXgqhFc6xu4Dipys?cluster=devnet
+- Purchase made by the live AI agent: https://explorer.solana.com/tx/5whjWVWc7ZRsLPgxTG8Y8YCtQUY1g2AovvpikUaquJUkrGZREQZA3bsMKqAy2E3FPdLaYpQ4A3QFiWB2USGwBai9?cluster=devnet
+- Payer wallet: https://explorer.solana.com/address/HXrxosaCdoqeSvBZwJfKnXuL8LQaBPMyQwwpo6knisAc?cluster=devnet
 
 ## Team
 
