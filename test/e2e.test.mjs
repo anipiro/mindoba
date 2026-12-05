@@ -12,6 +12,7 @@ process.env.MINDOBA_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'mindoba-e2e-')
 process.env.APPROVAL_TIMEOUT_MS = '4000';
 process.env.SOLANA_RPC_URL = 'mock'; // a file-backed ledger with the Devnet interface: no network, no test funds
 delete process.env.SOLANA_USDC_MINT;
+process.env.ACCESS_CODE = 'on'; // the suite checks the access-code gate, whatever the local .env says
 
 const { url, ROOT } = await import('../shared/config.mjs');
 const { call } = await import('../shared/http.mjs');

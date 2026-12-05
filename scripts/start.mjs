@@ -47,5 +47,6 @@ process.on('SIGTERM', stop);
 
 setTimeout(() => {
   console.log(`\nMindoba is running. Open http://127.0.0.1:${PORTS.console}`);
-  console.log(`Visitors who come through a public link are asked for the access code in ${path.join(DATA_DIR, 'access-code.txt')}\n`);
+  if (String(process.env.ACCESS_CODE || '').trim().toLowerCase() === 'off') console.log('ACCESS_CODE=off: visitors who come through a public link get in without a code.\n');
+  else console.log(`Visitors who come through a public link are asked for the access code in ${path.join(DATA_DIR, 'access-code.txt')}\n`);
 }, 1200);

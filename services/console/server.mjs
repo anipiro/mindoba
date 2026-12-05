@@ -7,7 +7,7 @@
 // another way (for example through a public tunnel link) must first enter the
 // access code from data/access-code.txt and then carries a session cookie.
 // Without it nothing here answers, so a stranger with the link cannot approve
-// a payment or change demo state.
+// a payment or change demo state. ACCESS_CODE=off in .env turns this gate off.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -64,6 +64,9 @@ export async function start() {
     fs.writeFileSync(codeFile, Array.from(crypto.randomBytes(8), (byte) => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join(''));
   }
   const accessCode = fs.readFileSync(codeFile, 'utf8').trim();
+  // ACCESS_CODE=off opens the console to anyone with the link (for example judges on a public tunnel).
+  const codeRequired = String(process.env.ACCESS_CODE || '').trim().toLowerCase() !== 'off';
+  if (!codeRequired) console.log('[console] ACCESS_CODE=off: visitors through a public link are let in without the access code');
   const sessionSecret = crypto.randomBytes(32);
   const sessionToken = (id) => `${id}.${crypto.createHmac('sha256', sessionSecret).update(id).digest('hex')}`;
   const attempts = []; // timestamps of recent wrong codes, to slow guessing down
@@ -477,7 +480,7 @@ export async function start() {
       return;
     }
     if (pathname === '/login' && req.method === 'POST') return void login(req, res);
-    if (!isLocal(req) && !hasSession(req)) {
+    if (codeRequired && !isLocal(req) && !hasSession(req)) {
       const wantsPage = req.method === 'GET' && !pathname.startsWith('/api/') && !pathname.startsWith('/svc/');
       if (wantsPage) res.writeHead(pathname === '/' || pathname === '/login' ? 200 : 401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(loginPage(false));
       else res.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'access_code_required', message: 'Open the console and enter the access code first' }));

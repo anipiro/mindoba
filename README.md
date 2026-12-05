@@ -165,7 +165,7 @@ Other controls: approvals count only when signed with the user's key (an agent t
 
 **Signed audit head.** The journal (`data/audit.jsonl`) is hash-chained, so any edit breaks the chain. The Guard also signs the latest hash with its Ed25519 key. `GET /audit/verify` on the Guard returns the chain check and the signed head; anyone with the Guard's public key can verify it, and the console links to it.
 
-**Who can reach what.** The agent only gets the Guard's MCP endpoints. Admin and demo endpoints on the shops, the bank and the Guard (scenario switches, delivery status, poison toggle, hosted-page approval) require an internal token that the launcher writes to `data/keys`. The console treats requests from the same machine as the owner; anyone arriving through a tunnel or another host must enter the access code from `data/access-code.txt` first, so a public demo link cannot be used to approve payments or change demo state.
+**Who can reach what.** The agent only gets the Guard's MCP endpoints. Admin and demo endpoints on the shops, the bank and the Guard (scenario switches, delivery status, poison toggle, hosted-page approval) require an internal token that the launcher writes to `data/keys`. The console treats requests from the same machine as the owner; anyone arriving through a tunnel or another host must enter the access code from `data/access-code.txt` first, so a public demo link cannot be used to approve payments or change demo state. `ACCESS_CODE=off` in `.env` turns that gate off; then anyone with the link can use the whole console, including the demo switches it reaches through its proxy.
 
 *Caveat: network isolation is by convention.* Every service listens on 127.0.0.1 and the agent is simply not given the shops' addresses. On one laptop that is not a sandbox: a process on the same machine can call a shop directly. What it cannot do is pay, because the acquirer and the shop refuse a payment without the Guard's signature. In production the shops' MCP endpoints would sit behind the Guard on a private network.
 
@@ -195,7 +195,7 @@ npm run redteam   # firewall attack corpus
 
 The tests do not need an API key or a network: they drive the same MCP tools the model uses, and the Solana branch runs against a file-backed mock ledger (`SOLANA_RPC_URL=mock`). They cover, among others, a cumulative budget across shops, Payment Mandate replay on the Solana branch, a multi-item bundle with a quarantined item substituted, partial refunds, escrow release and refund, and outside callers being refused.
 
-**Sharing the console.** Opened on the same machine, the console needs no login. Through a tunnel it asks for the access code that `npm start` writes to `data/access-code.txt`.
+**Sharing the console.** Opened on the same machine, the console needs no login. Through a tunnel it asks for the access code that `npm start` writes to `data/access-code.txt`. Set `ACCESS_CODE=off` in `.env` to open it to anyone with the link.
 
 ### Solana Devnet rail
 
