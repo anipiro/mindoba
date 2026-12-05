@@ -423,7 +423,9 @@ What ran live on 5 December 2026, rail by rail:
 | A Solana mandate arrives without its on-chain approval, or with another mandate's | The Guard refuses to register it (`anchor_required`, `invalid_anchor`). |
 | Devnet unreachable when the shop verifies | The shop answers `verification_unavailable` and changes nothing; the agent can retry. |
 | Model error or runaway loop | Turn rolled back, error shown; a 30-step cap and a per-mandate authorization cap (6 by default, up to 12 for bundles). |
-| Partial refund | The acquirer returns part of the amount; the Guard credits exactly that part back to the budget. |
+| Partial refund | The acquirer returns part of the amount; the Guard credits exactly that part back to the budget. On Solana the part goes back from escrow (the rest stays held until delivery) or from the shop's wallet after release, and the Guard reads each transfer on chain. |
+| Coupon after a refund | The coupon's NFT was burned at payment. A full refund creates a new coupon with the same terms and mints its NFT to the user's wallet, once. |
+| Photo checks | Before the agent looks at a defect photo, the system checks whether it was already sent for another order, whether the camera date is before the order, and whether an editing app saved it. The agent is told what was found, and the result goes into the dispute file. |
 | Refund while the money is in escrow | The Guard returns it from escrow to the paying wallet; the shop marks the order refunded only after reading that transaction on chain. |
 | Outside caller hits an approval or admin endpoint | Refused with 401: no access code, no internal token. |
 | Coupon reused, expired, at the wrong shop, or invented | The Guard refuses it before the cart is built (`perk_refused`); policy denies a cart whose coupon, NFT mint or discount does not match the ledger; on Solana the burned NFT cannot be burned again. |
@@ -473,9 +475,7 @@ The public link has no access code, so anyone who opens it can switch the demo c
 - Calls to TBC's real host. The emulator matches the documented TPay API, but no request leaves the machine.
 - An on-chain escrow program. The escrow is a wallet the Guard controls, so the user and the shop both trust the Guard to release or refund. A PDA-based program would remove that trust.
 - An issued stablecoin. Settlement runs in tGEL, our own Devnet test token; the USDC variant exists behind `SOLANA_USDC_MINT` and has not been run on chain.
-- Partial refunds on the Solana rail (the card rail supports them).
-- Restoring a coupon after a refund: its NFT is burned at payment, so a refunded order does not bring the coupon back. Points and gift card amounts do come back.
-- A check that an uploaded photo is genuine. The agent judges what it sees; it cannot tell a real photo from a staged one.
+- Proof that a photo is genuine. The photo checks catch a reused photo, one taken before the order and one saved by an editing app, but a staged photo taken with a phone after the order passes them.
 
 ## Technologies
 

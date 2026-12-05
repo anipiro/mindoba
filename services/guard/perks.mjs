@@ -230,6 +230,21 @@ export function createPerks(file) {
     return created;
   }
 
+  /**
+   * A refunded order gives its coupon back. The old NFT was burned at payment, so a new coupon with the
+   * same terms is created and its NFT is minted to the user's wallet. Once per coupon.
+   */
+  function restoreCoupon(couponId, ref) {
+    const old = state.coupons[couponId];
+    if (!old || old.status !== 'redeemed' || old.restored_as) return null;
+    const { id, status, nft_mint, created_at, redeemed_at, payment_mandate_id, burn_signature, order_id, mint_signature, mint_explorer_url, nft_explorer_url, mint_error, approve_signature, activated_at, restored_as, ...terms } = old;
+    const minExpiry = days(14);
+    const created = addCoupon({ ...terms, expires_at: Date.parse(old.expires_at) > Date.parse(minExpiry) ? old.expires_at : minExpiry, source: 'refund', restored_from: couponId, restored_for: ref || null });
+    old.restored_as = created.id;
+    save();
+    return created;
+  }
+
   function update(couponId, fields) {
     Object.assign(state.coupons[couponId], fields);
     save();
@@ -249,6 +264,7 @@ export function createPerks(file) {
 
   return {
     addCoupon,
+    restoreCoupon,
     issueGiftCard,
     coupon,
     couponUnavailable,

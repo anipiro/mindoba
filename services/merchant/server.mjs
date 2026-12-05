@@ -514,20 +514,34 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
       'request_refund',
       {
         description:
-          'Refunds a paid order to where the payment came from (the card, or the paying Solana wallet). In full by default. Allowed when the parcel is damaged, lost or late, and otherwise within the shop return window (return_days, see return_until on the order). On the card rail a partial refund is possible with amount (for example when one item of several is damaged). On the Solana rail the refund is always in full, and money still held in escrow goes straight back from escrow. When a gift card paid part of the order, that part goes back to the gift card first.',
+          'Refunds a paid order to where the payment came from (the card, or the paying Solana wallet). In full by default. Allowed when the parcel is damaged, lost or late, and otherwise within the shop return window (return_days, see return_until on the order). A partial refund is possible with amount (for example when one item of several is damaged), on the card rail and on the Solana rail. On the Solana rail money still held in escrow goes straight back from escrow, and the rest stays in escrow until delivery. When a gift card paid part of the order, that part goes back to the gift card first.',
         inputSchema: {
           order_id: z.string(),
           reason: z.string().describe('Why the refund is requested'),
-          amount: z.number().positive().describe('GEL to refund, card rail only. Omit for a full refund.').optional(),
+          amount: z.number().positive().describe('GEL to refund. Omit for a full refund of what is left.').optional(),
         },
       },
       async ({ order_id: orderId, reason, amount }) => {
         const order = orders.get(orderId);
         if (!order) return toolJson({ error: 'order_not_found', order_id: orderId }, true);
         await syncPayment(order);
-        const refundable = order.status === 'paid' || (order.rail === 'tbc-card' && order.status === 'partially_refunded');
+        const refundable = order.status === 'paid' || order.status === 'partially_refunded';
         if (!refundable) return toolJson({ error: 'not_refundable', status: order.status, order_id: orderId }, true);
-        if (amount !== undefined && order.rail !== 'tbc-card') return toolJson({ error: 'partial_refund_unsupported', reason: 'On the Solana rail an order is refunded in full.' }, true);
+        // Solana rail: the part to send back, in token units, in proportion to what the rail carried.
+        let part = null;
+        if (order.rail === 'solana-devnet' && order.paid_by !== 'gift_card') {
+          const leftUnits = order.solana.units - (order.solana.refunded_units || 0);
+          const leftGel = round(order.net_payable - (order.solana_refunded_gel || 0));
+          if (amount !== undefined && amount > leftGel + 0.001) return toolJson({ error: 'amount_too_large', reason: `Refundable amount is ${leftGel} GEL` }, true);
+          if (amount !== undefined && amount < leftGel - 0.001) {
+            if (order.gift_applied > 0) return toolJson({ error: 'partial_refund_unsupported', reason: 'An order that a gift card helped pay is refunded in full on the Solana rail.' }, true);
+            const units = Math.min(leftUnits, Math.round((order.solana.units * amount) / order.net_payable));
+            if (units < 1) return toolJson({ error: 'amount_too_small', reason: 'The amount is below one token unit' }, true);
+            part = { gel: round(amount), units, everything: false };
+          } else {
+            part = { gel: leftGel, units: leftUnits, everything: true };
+          }
+        }
         const problemDelivery = ['damaged', 'lost', 'late'].includes(order.delivery?.status);
         if (!problemDelivery && new Date().toISOString().slice(0, 10) > returnUntil(order.created_at)) {
           return toolJson({ error: 'return_window_closed', reason: `The ${RETURN_DAYS}-day return window closed on ${returnUntil(order.created_at)}.`, reason_ka: `${RETURN_DAYS}-დღიანი დაბრუნების ვადა ${returnUntil(order.created_at)}-ს ამოიწურა.` }, true);
@@ -547,20 +561,28 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
         if (order.rail === 'solana-devnet' && order.escrow === 'ESCROW_HELD') {
           // The shop agrees; the Guard, which holds the escrow, sends the money back and reports the transaction.
           order.refund_reason = reason;
-          return toolJson({ ...orderView(order), escrow_refund_requested: true, refund: { amount: order.charge, reason, pending: true } });
+          order.pending_refund = part;
+          return toolJson({ ...orderView(order), escrow_refund_requested: true, refund: { amount: part.everything ? order.charge : part.gel, units: part.units, partial: !part.everything, reason, pending: true } });
         }
         if (order.rail === 'solana-devnet') {
           let signature;
           try {
             // Already released to the shop: the shop pays it back to the wallet that paid, and nowhere else.
-            signature = await transferWithMemo(loadWallet(merchantId), order.solana.payer, order.solana.units, `mindoba-refund:${order.order_id}`);
+            signature = await transferWithMemo(loadWallet(merchantId), order.solana.payer, part.units, `mindoba-refund:${order.order_id}`);
           } catch (error) {
             return toolJson({ error: 'refund_failed', reason: `The Devnet refund transaction failed: ${error.message.split('\n')[0]}` }, true);
+          }
+          order.solana.refunded_units = (order.solana.refunded_units || 0) + part.units;
+          if (!part.everything) {
+            order.solana_refunded_gel = round((order.solana_refunded_gel || 0) + part.gel);
+            order.status = 'partially_refunded';
+            order.refund = { id: newId('rf'), amount: part.gel, units: part.units, reason, at: new Date().toISOString(), partial: true, solana_signature: signature, explorer_url: explorerTx(signature) };
+            return toolJson(orderView(order));
           }
           order.status = 'refunded';
           order.payment_status = 'Returned';
           order.gift_refunded = order.gift_applied;
-          order.refund = { id: newId('rf'), amount: order.charge, gift_card_gel: giftLeft, reason, at: new Date().toISOString(), solana_signature: signature, explorer_url: explorerTx(signature) };
+          order.refund = { id: newId('rf'), amount: order.charge, units: part.units, gift_card_gel: giftLeft, reason, at: new Date().toISOString(), solana_signature: signature, explorer_url: explorerTx(signature) };
         } else {
           // The gift card part first, then the card.
           const asked = amount === undefined ? round(order.charge - order.gift_refunded - (order.card_refunded || 0)) : amount;
@@ -625,7 +647,7 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
     if (order.rail !== 'solana-devnet' || order.escrow !== 'ESCROW_HELD') throw new HttpError(409, 'not_in_escrow', 'This order has no funds in escrow');
 
     if (state === 'RELEASED') {
-      const proof = await verifyTransfer(signature, { to: solanaAddress, from: wallets.escrow, minUnits: order.solana.units, memo: `mindoba-release:${order.order_id}` });
+      const proof = await verifyTransfer(signature, { to: solanaAddress, from: wallets.escrow, minUnits: order.solana.units - (order.solana.refunded_units || 0), memo: `mindoba-release:${order.order_id}` });
       if (!proof.ok) throw new HttpError(409, 'release_not_verified', proof.reason);
       order.escrow = 'RELEASED';
       order.solana.release = { signature, explorer_url: explorerTx(signature) };
@@ -633,8 +655,18 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
       return orderView(order);
     }
     if (state === 'REFUNDED') {
-      const proof = await verifyTransfer(signature, { to: order.solana.payer, from: wallets.escrow, minUnits: order.solana.units, memo: `mindoba-refund:${order.order_id}` });
+      const part = order.pending_refund || { units: order.solana.units - (order.solana.refunded_units || 0), everything: true };
+      const proof = await verifyTransfer(signature, { to: order.solana.payer, from: wallets.escrow, minUnits: part.units, memo: `mindoba-refund:${order.order_id}` });
       if (!proof.ok) throw new HttpError(409, 'refund_not_verified', proof.reason);
+      delete order.pending_refund;
+      order.solana.refunded_units = (order.solana.refunded_units || 0) + part.units;
+      if (!part.everything) {
+        // Part of the escrow went back; the rest stays held until delivery.
+        order.solana_refunded_gel = round((order.solana_refunded_gel || 0) + part.gel);
+        order.status = 'partially_refunded';
+        order.refund = { id: newId('rf'), amount: part.gel, units: part.units, reason: order.refund_reason, at: new Date().toISOString(), partial: true, solana_signature: signature, explorer_url: explorerTx(signature) };
+        return orderView(order);
+      }
       order.escrow = 'REFUNDED';
       order.status = 'refunded';
       order.payment_status = 'Returned';

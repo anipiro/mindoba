@@ -161,6 +161,24 @@ test('coupon, card rail: 15% at ელექტრონი is signed into the c
   const replay = await use('eleqtroni__create_checkout', { items: [{ sku: 'EL-SONY-CH520', qty: 1 }], coupon_id: 'cpn_eleqtroni15' });
   assert.equal(replay.error, 'perk_refused');
   assert.match(replay.message_en, /already redeemed/);
+
+  // A full refund brings the coupon back: a new NFT with the same terms, minted to the user's wallet.
+  const refunded = await use('eleqtroni__request_refund', { order_id: order.order_id, reason: 'დაზიანებული მოვიდა' });
+  assert.equal(refunded.status, 'refunded', JSON.stringify(refunded));
+  const restoredView = await perks();
+  const old = coupon(restoredView, 'cpn_eleqtroni15');
+  assert.ok(old.restored_as, 'the burned coupon points at its replacement');
+  const fresh = coupon(restoredView, old.restored_as);
+  assert.equal(fresh.source, 'refund');
+  assert.equal(fresh.restored_from, 'cpn_eleqtroni15');
+  assert.equal(fresh.kind, old.kind);
+  assert.equal(fresh.value, old.value);
+  assert.equal(fresh.merchant_id, 'eleqtroni');
+  assert.ok(fresh.nft_mint && fresh.nft_mint !== old.nft_mint, 'a new NFT, not the burned one');
+  assert.ok((await auditTypes(mandateId)).includes('coupon_restored'));
+  // Only once, even if the refund is reported again.
+  await use('eleqtroni__get_order', { order_id: order.order_id });
+  assert.equal((await perks()).coupons.filter((c) => c.restored_from === 'cpn_eleqtroni15').length, 1);
 });
 
 test('coupon, Solana: the NFT is burned in the same transaction as the tGEL payment; a replay is refused; points accrue on release', async () => {

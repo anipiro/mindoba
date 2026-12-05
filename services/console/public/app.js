@@ -698,6 +698,7 @@ function renderTalk() {
     if (event.type === 'thinking') return parts.push(`<div class="thinking">${esc(event.text.length > 320 ? `${event.text.slice(0, 320)}…` : event.text)}</div>`);
     if (event.type === 'error') return parts.push(`<div class="msg msg-error">${esc(event.message)}</div>`);
     if (event.type === 'guide_options') return parts.push(guideCards(event));
+    if (event.type === 'photo_check') return parts.push(photoCheckNote(event));
   });
   flush();
   talk.innerHTML = parts.join('') + (state.busy ? `<div class="working">${L.working}</div>` : '');
@@ -1154,6 +1155,14 @@ photoInput.addEventListener('change', async () => {
   renderOrders();
 });
 
+/** What the system found about a defect photo before the agent looked at it. */
+function photoCheckNote(event) {
+  const line = (f) => (f.code === 'reused' ? L.photoReused(f.order_id) : f.code === 'older' ? L.photoOlder(f.taken) : f.code === 'edited' ? L.photoEdited(f.software) : L.photoNoCamera);
+  const verdict = ['doubtful', 'check'].includes(event.verdict) ? event.verdict : 'clean';
+  const items = (event.findings || []).map((f) => `<li>${esc(line(f))}</li>`).join('');
+  return `<div class="photo-check photo-check-${verdict}"><p><strong>${L.photoCheckTitle}</strong> ${L.photoVerdict[verdict]}</p>${items ? `<ul>${items}</ul>` : ''}</div>`;
+}
+
 async function sendDefect(order) {
   const picture = state.defectImage;
   if (!picture || state.busy) return;
@@ -1166,6 +1175,7 @@ async function sendDefect(order) {
   sendMessage(L.defectRequest(order.order_id, order.items.map((i) => i.title).join(', '), shopName(order.merchant_id)), {
     image: { media_type: mediaType, data },
     inspect_order: order.order_id,
+    inspect_merchant: order.merchant_id,
   });
   $('.column-talk').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   refresh();
@@ -1457,7 +1467,6 @@ function renderAsk() {
       .map((id) => {
         const c = L.cases[id] || { title: L.presets[id].label, shows: '' };
         return `<button type="button" class="case case-${id}" data-preset="${id}" aria-pressed="${state.presetId === id && Boolean(state.draft)}">
-          <span class="case-icon">${icon(PRESET_ICON[id] || 'bag')}</span>
           <span class="case-title">${esc(c.title)}</span>
           <span class="case-shows">${esc(c.shows)}</span>
           <span class="case-try">${L.caseTry}</span>
@@ -1960,12 +1969,15 @@ function renderProblems() {
         const p = L.problems[id];
         const proof = proofFor(id);
         return `<li class="problem problem-${id}">
-          <span class="problem-icon">${icon(PROBLEM_ICON[id])}</span>
-          <h3>${esc(p.q)}</h3>
-          <p class="problem-answer">${esc(p.a)}</p>
-          <p class="problem-proof"><b>${esc(proof.big)}</b><span>${esc(proof.unit || p.unit)}</span></p>
-          <p class="problem-small">${esc(proof.small)}</p>
-          <button type="button" class="link-btn" data-proof="${id}">${L.seeProof}</button>
+          <div class="problem-text">
+            <h3>${esc(p.q)}</h3>
+            <p class="problem-answer">${esc(p.a)}</p>
+            <button type="button" class="link-btn" data-proof="${id}">${L.seeProof}</button>
+          </div>
+          <div class="problem-figure">
+            <p class="problem-proof"><b>${esc(proof.big)}</b><span>${esc(proof.unit || p.unit)}</span></p>
+            <p class="problem-small">${esc(proof.small)}</p>
+          </div>
         </li>`;
       })
       .join('')}</ul>`;

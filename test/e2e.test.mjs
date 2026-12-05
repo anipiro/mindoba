@@ -560,6 +560,37 @@ test('Solana escrow: a defect refund goes back from escrow and restores the mand
   assert.equal(late.status, 409);
 });
 
+test('Solana escrow: a partial refund sends part back, the rest is released on delivery', async () => {
+  const { mandateId, use } = await grant({ payment_rail: 'solana-devnet', budget_total: 600 });
+  const { order } = await buyOnSolana(use);
+  const paid = (await guardState(mandateId)).mandate.spent;
+
+  const part = await use('eleqtroni__request_refund', { order_id: order.order_id, reason: 'ერთი ნივთი დაზიანებულია', amount: 50 });
+  assert.equal(part.status, 'partially_refunded', JSON.stringify(part));
+  assert.equal(part.escrow, 'ESCROW_HELD');
+  assert.equal(part.guard_verified_payment_status, 'PartialReturned');
+  assert.ok(part.refund.solana_signature);
+  assert.equal((await guardState(mandateId)).mandate.spent, paid - 50);
+
+  const tooMuch = await use('eleqtroni__request_refund', { order_id: order.order_id, reason: 'x', amount: 9999 });
+  assert.equal(tooMuch.error, 'amount_too_large');
+
+  const released = await call(`${url('console')}/api/orders/eleqtroni/${order.order_id}/confirm-delivery`, { method: 'POST', body: {} });
+  assert.ok(released.ok, JSON.stringify(released.data));
+  assert.equal(released.data.escrow, 'RELEASED');
+
+  // After release the shop pays a second part back from its own wallet; the Guard reads it on chain.
+  const second = await use('eleqtroni__request_refund', { order_id: order.order_id, reason: 'მეორე ნივთიც', amount: 20 });
+  assert.equal(second.status, 'partially_refunded', JSON.stringify(second));
+  assert.equal(second.guard_verified_payment_status, 'PartialReturned');
+  assert.equal((await guardState(mandateId)).mandate.spent, paid - 70);
+
+  const rest = await use('eleqtroni__request_refund', { order_id: order.order_id, reason: 'სულ დაბრუნება' });
+  assert.equal(rest.status, 'refunded', JSON.stringify(rest));
+  assert.equal(rest.guard_verified_payment_status, 'Returned');
+  assert.equal((await guardState(mandateId)).mandate.spent, 0);
+});
+
 // ---------------------------------------------------------------- audit head, dispute bundle, access
 
 test('the Guard signs the audit chain head and the dispute bundle verifies end to end', async () => {

@@ -231,6 +231,8 @@ export async function start() {
       // A verified, settled capture: the perks held for it are spent and the order earns points.
       if (next === 'succeeded' && before !== 'succeeded') await completePerks(authorization, { orderId, accrueNow: true });
       if (next === 'failed') releasePerks(authorization, 'payment_failed');
+      // Refunded in full by the bank: the points that paid come back, and so does the coupon.
+      if (next === 'refunded' && before === 'succeeded') refundPerks(authorization, { full: true, reason: 'card_refund' });
     }
     if (authorization.refunded_amount > refundedBefore) {
       audit.record('guard', 'refund_verified', authorization.mandate_id, {
@@ -415,7 +417,18 @@ export async function start() {
       }
       for (const code of authorization.gift_cards_issued || []) perks.voidGiftCard(code, authorization.order_id);
       clawbackFor(authorization, 1);
+      restoreCouponOf(authorization);
     }
+  }
+
+  /** A full refund brings the coupon back: a new NFT with the same terms, minted to the user's wallet. */
+  function restoreCouponOf(authorization) {
+    const couponId = authorization.coupon?.couponId;
+    if (!couponId) return;
+    const restored = perks.restoreCoupon(couponId, authorization.order_id || authorization.id);
+    if (!restored) return;
+    audit.record('guard', 'coupon_restored', authorization.mandate_id, { order_id: authorization.order_id, coupon: couponId, new_coupon: restored.id, value: restored.value, kind: restored.kind });
+    if (solanaAddresses.user && solanaAddresses.payer) setTimeout(() => mintPendingCoupons(), 0);
   }
 
   /** Checks the perks the agent asked for and returns a voucher the shop can verify, or a refusal. */
@@ -592,12 +605,43 @@ export async function start() {
   /** Tells the shop what happened to the escrow of one of its orders; the shop verifies it on chain itself. */
   const notifyShop = (merchantId, orderId, body) => call(`${url(merchantId)}/orders/${orderId}/escrow`, { method: 'POST', body, timeout: 30_000 });
 
-  /** Sends held funds back to the paying wallet. Only ever to that wallet. */
-  async function refundFromEscrow(authorization, orderId, reason) {
+  /** Token units still held in escrow for an authorization (a partial refund takes some out). */
+  const heldUnits = (authorization) => authorization.units - (authorization.refunded_units || 0);
+
+  /** GEL a number of token units stands for, from the Guard's own record of the payment, never the shop's figure. */
+  const gelOfUnits = (authorization, units) => round(((authorization.rail_amount ?? authorization.amount) * units) / Math.max(1, authorization.units));
+
+  /**
+   * Sends held funds back to the paying wallet. Only ever to that wallet.
+   * With fewer units than are held, the rest stays in escrow until delivery.
+   */
+  async function refundFromEscrow(authorization, orderId, reason, askedUnits) {
     const memo = `mindoba-refund:${orderId}`;
-    const signature = await transferWithMemo(loadWallet('escrow'), funding(), authorization.units, memo, { feePayer: loadWallet('payer') });
-    const proof = await verifyTransfer(signature, { to: funding(), from: solanaAddresses.escrow, minUnits: authorization.units, memo });
+    const held = heldUnits(authorization);
+    const units = Number.isInteger(askedUnits) && askedUnits > 0 ? Math.min(askedUnits, held) : held;
+    const signature = await transferWithMemo(loadWallet('escrow'), funding(), units, memo, { feePayer: loadWallet('payer') });
+    const proof = await verifyTransfer(signature, { to: funding(), from: solanaAddresses.escrow, minUnits: units, memo });
     if (!proof.ok) throw new Error(`refund not confirmed on chain: ${proof.reason}`);
+    if (units < held) {
+      const amount = gelOfUnits(authorization, units);
+      authorization.refunded_units = (authorization.refunded_units || 0) + units;
+      authorization.refunded_amount = round((authorization.refunded_amount || 0) + amount);
+      (authorization.refund_signatures ||= []).push(signature);
+      clawbackFor(authorization, authorization.refunded_amount / Math.max(0.01, authorization.rail_amount ?? authorization.amount));
+      solanaBalance.at = 0;
+      audit.record('guard', 'refund_verified', authorization.mandate_id, {
+        order_id: orderId,
+        amount,
+        partial: true,
+        rail: 'solana-devnet',
+        escrow: 'ESCROW_HELD',
+        units: formatUnits(units),
+        reason,
+        signature,
+        explorer_url: explorerTx(signature),
+      });
+      return { signature, full: false };
+    }
     Object.assign(authorization, { state: 'refunded', escrow: 'REFUNDED', refunded_amount: authorization.rail_amount ?? authorization.amount, refund_signature: signature });
     refundPerks(authorization, { giftPart: round((authorization.gift_applied || 0) - (authorization.gift_refunded || 0)), full: true, reason });
     solanaBalance.at = 0;
@@ -610,7 +654,7 @@ export async function start() {
       signature,
       explorer_url: explorerTx(signature),
     });
-    return signature;
+    return { signature, full: true };
   }
 
   /** Solana rail: the Guard reads the shop's claimed transaction back from the chain itself. */
@@ -619,16 +663,30 @@ export async function start() {
     if (!authorization) return null;
 
     // A refund the shop paid from its own wallet, after the escrow had been released to it.
-    if (tool === 'request_refund' && order.refund?.solana_signature && authorization.escrow === 'RELEASED') {
-      const proof = await verifyTransfer(order.refund.solana_signature, {
+    const refundSig = order.refund?.solana_signature;
+    if (tool === 'request_refund' && refundSig && authorization.escrow === 'RELEASED' && !(authorization.refund_signatures || []).includes(refundSig)) {
+      const held = heldUnits(authorization);
+      const partial = order.refund.partial === true && Number.isInteger(order.refund.units) && order.refund.units < held;
+      const units = partial ? order.refund.units : held;
+      const proof = await verifyTransfer(refundSig, {
         to: funding(),
         from: solanaAddresses[merchantId],
-        minUnits: authorization.units,
+        minUnits: units,
         memo: `mindoba-refund:${order.order_id}`,
       });
       if (!proof.ok) {
         audit.record('guard', 'status_mismatch', mandateId, { order_id: order.order_id, merchant_says: 'refunded', bank_says: `Solana: ${proof.reason}` });
         return 'Succeeded';
+      }
+      (authorization.refund_signatures ||= []).push(refundSig);
+      if (partial) {
+        const amount = gelOfUnits(authorization, units);
+        authorization.refunded_units = (authorization.refunded_units || 0) + units;
+        authorization.refunded_amount = round((authorization.refunded_amount || 0) + amount);
+        clawbackFor(authorization, authorization.refunded_amount / Math.max(0.01, authorization.rail_amount ?? authorization.amount));
+        solanaBalance.at = 0;
+        audit.record('guard', 'refund_verified', mandateId, { order_id: order.order_id, amount, partial: true, rail: 'solana-devnet', units: formatUnits(units), signature: refundSig, explorer_url: explorerTx(refundSig) });
+        return 'PartialReturned';
       }
       Object.assign(authorization, { state: 'refunded', refunded_amount: authorization.rail_amount ?? authorization.amount, refund_signature: order.refund.solana_signature });
       refundPerks(authorization, { giftPart: round((authorization.gift_applied || 0) - (authorization.gift_refunded || 0)), full: true, reason: order.refund.reason });
@@ -664,7 +722,8 @@ export async function start() {
         slot: proof.slot,
       });
     }
-    return authorization.state === 'refunded' ? 'Returned' : 'Succeeded';
+    if (authorization.state === 'refunded') return 'Returned';
+    return authorization.refunded_units ? 'PartialReturned' : 'Succeeded';
   }
 
   /** Issues the Payment Mandate and, on the Solana rail, settles it into escrow. */
@@ -900,9 +959,9 @@ export async function start() {
         // The shop agreed to refund an order whose money is still in escrow: the Guard sends it back.
         const held = ofMandate(mandateId).find((a) => a.order_id === clean.order_id && a.escrow === 'ESCROW_HELD');
         if (tool === 'request_refund' && clean.escrow_refund_requested && held) {
-          const signature = await refundFromEscrow(held, clean.order_id, clean.refund?.reason);
+          const { signature, full } = await refundFromEscrow(held, clean.order_id, clean.refund?.reason, clean.refund?.units);
           const told = await notifyShop(merchantId, clean.order_id, { state: 'REFUNDED', signature });
-          Object.assign(clean, told.ok ? told.data : {}, { guard_verified_payment_status: 'Returned' });
+          Object.assign(clean, told.ok ? told.data : {}, { guard_verified_payment_status: full ? 'Returned' : 'PartialReturned' });
           delete clean.escrow_refund_requested;
         } else {
           const verified = await reconcileSolana(mandateId, merchantId, tool, clean);
@@ -1144,7 +1203,7 @@ export async function start() {
     const to = solanaAddresses[order.merchant_id];
     let released;
     try {
-      released = await transferWithMemo(loadWallet('escrow'), to, authorization.units, memo, { feePayer: loadWallet('payer') });
+      released = await transferWithMemo(loadWallet('escrow'), to, heldUnits(authorization), memo, { feePayer: loadWallet('payer') });
     } catch (error) {
       throw new HttpError(502, 'release_failed', `Devnet-ზე ესქროუს გათავისუფლება ვერ მოხერხდა: ${firstLine(error)}`);
     }

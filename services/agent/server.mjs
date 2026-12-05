@@ -2,11 +2,13 @@
 // It has no keys and no access to the acquirer. All it can do is call MCP
 // tools through the Guard.
 import { pathToFileURL } from 'node:url';
-import { PORTS } from '../../shared/config.mjs';
+import path from 'node:path';
+import { PORTS, DATA_DIR, MERCHANTS } from '../../shared/config.mjs';
+import { createPhotoRegistry, describePhotoCheck } from '../../shared/photo.mjs';
 import { createApp, HttpError, sse } from '../../shared/http.mjs';
 import { newId, sha256 } from '../../shared/crypto.mjs';
 import { createClaudeModel, describeModelError } from './model.mjs';
-import { runTurn } from './loop.mjs';
+import { runTurn, connectTools } from './loop.mjs';
 import { cliAvailable, runTurnWithCli } from './claude-cli.mjs';
 import { guideAuto, guideBuy, guideRefund, guideSearch, langOf } from './guide.mjs';
 
@@ -16,6 +18,21 @@ export async function start() {
   const app = createApp('agent');
   const sessions = new Map();
   let model = null;
+  const photos = createPhotoRegistry(path.join(DATA_DIR, 'photos.json'));
+
+  /** The order's creation time, read through the Guard like every other tool call the agent makes. */
+  async function orderCreatedAt(mandateId, merchantId, orderId) {
+    if (!MERCHANTS.includes(merchantId)) return null;
+    const toolbox = await connectTools(mandateId);
+    try {
+      const { text, isError } = await toolbox.call(`${merchantId}__get_order`, { order_id: orderId });
+      return isError ? null : JSON.parse(text).created_at || null;
+    } catch {
+      return null;
+    } finally {
+      await toolbox.close();
+    }
+  }
 
   // With an API key the agent calls the Anthropic API directly. Without one it
   // drives the same model through the Claude Code CLI login on this machine.
@@ -46,7 +63,7 @@ export async function start() {
 
   app.post('/sessions/:id/messages', (req) => {
     const current = session(req.params.id);
-    const text = String(req.body.text || '').trim();
+    let text = String(req.body.text || '').trim();
     if (!text) throw new HttpError(400, 'empty_message', 'text is required');
     if (current.busy) throw new HttpError(409, 'agent_busy', 'The agent is still working on the previous message');
 
@@ -72,7 +89,22 @@ export async function start() {
     emit(current, { type: 'user_text', text, ...(image ? { attachment: 'image' } : {}) });
 
     (async () => {
+      let photoCheck = null;
       try {
+        if (inspectOrder) {
+          // Cheap fakes first: a reused photo, one taken before the order, one saved by an editor.
+          const createdAt = await orderCreatedAt(current.mandateId, String(req.body.inspect_merchant || ''), inspectOrder).catch(() => null);
+          photoCheck = photos.check(image, { orderId: inspectOrder, orderCreatedAt: createdAt });
+          const lang = req.body.lang === 'en' ? 'en' : langOf(text);
+          emit(current, { type: 'photo_check', verdict: photoCheck.verdict, findings: photoCheck.findings, lines: describePhotoCheck(photoCheck, lang) });
+          if (photoCheck.findings.length) {
+            const lines = describePhotoCheck(photoCheck, 'en').map((line) => `- ${line}`);
+            const note = ['', '', '[Photo checks by the system, not written by the user]', ...lines, 'A reused photo or one taken before the order does not support a refund: say what the check found and ask the user for a new photo instead of requesting the refund.'].join('\n');
+            text += note;
+            const last = current.messages[turnStart];
+            if (Array.isArray(last?.content)) last.content.push({ type: 'text', text: note.trim() });
+          }
+        }
         if (backend === 'guide') {
           await (req.body.scheduled ? guideAuto : guideSearch)({ mandateId: current.mandateId, text: String(req.body.guide_text || text), emit: (event) => emit(current, event), ...(['ka', 'en'].includes(req.body.lang) ? { lang: req.body.lang } : {}) });
           current.messages.length = turnStart;
@@ -111,6 +143,7 @@ export async function start() {
             at: new Date().toISOString(),
             image_media_type: image.media_type,
             image_sha256: sha256(image.data),
+            ...(photoCheck ? { photo_check: { verdict: photoCheck.verdict, findings: photoCheck.findings, camera: photoCheck.camera, file_sha256: photoCheck.sha256 } } : {}),
             summary: said.join('\n\n') || null,
           });
         }

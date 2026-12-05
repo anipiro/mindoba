@@ -352,3 +352,60 @@ test('drafter: price-watch phrasing becomes a watch, not a schedule, and keeps t
   assert.deepEqual(searchWords('I want cheap wireless headphones for 200 lari'), ['wireless', 'headphones']);
   assert.equal(matchScore({ title_en: 'Wireless ANC Headphones', tags: [] }, ['wireless', 'headphones']), 2);
 });
+
+// ---------------------------------------------------------------- photo checks on a defect claim
+
+/** A minimal JPEG whose EXIF block holds the given ASCII tags (tag number -> text). */
+function jpegWithExif(tags) {
+  const entries = Object.entries(tags).map(([tag, text]) => [Number(tag), Buffer.from(`${text}\0`, 'latin1')]);
+  const ifdSize = 2 + entries.length * 12 + 4;
+  const ifd = Buffer.alloc(ifdSize);
+  ifd.writeUInt16LE(entries.length, 0);
+  let offset = 8 + ifdSize;
+  entries.forEach(([tag, bytes], i) => {
+    const at = 2 + i * 12;
+    ifd.writeUInt16LE(tag, at);
+    ifd.writeUInt16LE(2, at + 2);
+    ifd.writeUInt32LE(bytes.length, at + 4);
+    ifd.writeUInt32LE(offset, at + 8);
+    offset += bytes.length;
+  });
+  const tiff = Buffer.concat([Buffer.from('II*\0', 'latin1'), Buffer.from([8, 0, 0, 0]), ifd, ...entries.map(([, b]) => b)]);
+  const app1 = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff]);
+  const size = Buffer.alloc(2);
+  size.writeUInt16BE(app1.length + 2);
+  return Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe1]), size, app1, Buffer.from([0xff, 0xda, 0, 2, 0xff, 0xd9])]);
+}
+
+test('photo checks: a reused photo, one taken before the order and one saved by an editor are flagged', async () => {
+  const { createPhotoRegistry, readExif, describePhotoCheck } = await import('../shared/photo.mjs');
+  const registry = createPhotoRegistry(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'photos-')), 'photos.json'));
+
+  const camera = jpegWithExif({ 0x010f: 'Apple', 0x0110: 'iPhone 15', 0x9003: '2026:12:05 18:20:00' });
+  assert.deepEqual(readExif(camera), { make: 'Apple', model: 'iPhone 15', taken: '2026:12:05 18:20:00' });
+  const fresh = registry.check({ media_type: 'image/jpeg', data: camera.toString('base64') }, { orderId: 'ord_a', orderCreatedAt: '2026-12-04T10:00:00Z' });
+  assert.equal(fresh.verdict, 'no_issue_found');
+  assert.deepEqual(fresh.findings, []);
+
+  // The same photo for a second order.
+  const again = registry.check({ media_type: 'image/jpeg', data: camera.toString('base64') }, { orderId: 'ord_b' });
+  assert.equal(again.verdict, 'doubtful');
+  assert.equal(again.findings[0].code, 'reused');
+  assert.equal(again.findings[0].order_id, 'ord_a');
+  assert.match(describePhotoCheck(again, 'ka')[0], /ord_a/);
+
+  // The same camera shot, re-saved by an editor: different bytes, same shot, and the editor shows.
+  const resaved = jpegWithExif({ 0x010f: 'Apple', 0x0110: 'iPhone 15', 0x9003: '2026:12:05 18:20:00', 0x0131: 'Adobe Photoshop 25.0' });
+  const codes = registry.check({ media_type: 'image/jpeg', data: resaved.toString('base64') }, { orderId: 'ord_c' }).findings.map((f) => f.code);
+  assert.deepEqual(codes.sort(), ['edited', 'reused']);
+
+  // Taken a year before the order was placed.
+  const old = jpegWithExif({ 0x010f: 'Samsung', 0x9003: '2025:11:01 09:00:00' });
+  const older = registry.check({ media_type: 'image/jpeg', data: old.toString('base64') }, { orderId: 'ord_d', orderCreatedAt: '2026-12-04T10:00:00Z' });
+  assert.equal(older.findings[0].code, 'older');
+
+  // No camera data at all: a note, not a reason to doubt.
+  const screenshot = registry.check({ media_type: 'image/png', data: Buffer.from('not really a png').toString('base64') }, { orderId: 'ord_e' });
+  assert.equal(screenshot.verdict, 'no_issue_found');
+  assert.equal(screenshot.findings[0].code, 'no_camera_data');
+});
