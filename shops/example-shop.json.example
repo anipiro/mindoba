@@ -1,0 +1,46 @@
+{
+  "id": "batumi-tech",
+  "name": "ბათუმის ტექნიკა",
+  "name_en": "Batumi Tech",
+  "city": "ბათუმი",
+  "city_en": "Batumi",
+  "sells": "headphones, chargers and cables, delivered in Adjara",
+  "delivery_fee": 6,
+  "free_delivery_from": 150,
+  "return_days": 14,
+  "return_policy": {
+    "ka": "დაბრუნება 14 დღეში, თუ ნივთი გაუხსნელია. დაზიანებული ნივთი ყოველთვის ბრუნდება.",
+    "en": "Returns within 14 days if unopened. Damaged items are always refunded."
+  },
+  "sponsored": [],
+  "products": [
+    {
+      "sku": "BT-JBL-T520",
+      "title": "JBL Tune 520BT უსადენო ყურსასმენი",
+      "title_en": "JBL Tune 520BT wireless headphones",
+      "brand": "JBL",
+      "category": "audio",
+      "tags": ["ყურსასმენი", "უსადენო", "bluetooth", "headphones", "wireless"],
+      "description": "Bluetooth 5.3, up to 57 hours of battery, foldable.",
+      "price": 139,
+      "stock": 12,
+      "rating": 4.5,
+      "delivery_days": 2,
+      "warranty_months": 12
+    },
+    {
+      "sku": "BT-ANKER-CHG65",
+      "title": "Anker 65W USB-C დამტენი",
+      "title_en": "Anker 65W USB-C charger",
+      "brand": "Anker",
+      "category": "accessories",
+      "tags": ["დამტენი", "usb-c", "charger"],
+      "description": "Charges a laptop and a phone at once. Two USB-C ports, one USB-A.",
+      "price": 89,
+      "stock": 20,
+      "rating": 4.7,
+      "delivery_days": 2,
+      "warranty_months": 18
+    }
+  ]
+}

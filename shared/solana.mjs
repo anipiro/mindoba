@@ -6,6 +6,8 @@
 //
 // Settlement asset, in order of precedence:
 //   SOLANA_USDC_MINT set   an existing SPL token (Devnet USDC), paid by the Guard's wallet;
+//   SOLANA_SETTLE=usdg     Paxos USDG (Global Dollar) on Devnet, a Token-2022 asset, paid by the Guard's
+//                          wallet. With SOLANA_RPC_URL=mock it settles on the test ledger instead;
 //   data/keys/solana-token.json (written by `npm run solana:setup -- --token`)
 //                          tGEL, a test stablecoin minted on Devnet for this demo
 //                          (1 tGEL = 1 GEL). It is paid from the user's own wallet
@@ -38,14 +40,23 @@ export const MOCK = RPC_URL === 'mock';
 /** First 32 characters of the Devnet genesis hash, the same value the CAIP-2 id "solana:EtWT…" uses. */
 export const DEVNET_GENESIS = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1';
 const MEMO_PROGRAM = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
-const TOKEN_PROGRAM = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+const SPL_TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+/** Paxos USDG on Solana Devnet (Token-2022), from Paxos' developer docs. Override with SOLANA_USDG_MINT. */
+export const USDG_DEVNET_MINT = process.env.SOLANA_USDG_MINT || '4F6PM96JJxngmHnZLBh9n58RH4aTVNWvDs2nuwrT5BP7';
 const ATA_PROGRAM = new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL');
 
 export const USDC_PER_GEL = Number(process.env.USDC_PER_GEL || 0.37);
+/** USDG is a dollar too: the same rate unless set apart. */
+export const USDG_PER_GEL = Number(process.env.USDG_PER_GEL || USDC_PER_GEL);
 /** A stable placeholder mint for the test ledger (any valid 32-byte key works there). */
 const MOCK_MINT = new PublicKey(crypto.createHash('sha256').update('mindoba-mock-tgel').digest()).toBase58();
 
 function loadToken() {
+  if (process.env.SOLANA_SETTLE === 'usdg') {
+    const mint = MOCK ? new PublicKey(crypto.createHash('sha256').update('mindoba-mock-usdg').digest()).toBase58() : USDG_DEVNET_MINT;
+    return { mint, symbol: 'USDG', decimals: 6, per_gel: USDG_PER_GEL, delegated: false, program: TOKEN_2022 };
+  }
   if (process.env.SOLANA_USDC_MINT) return { mint: process.env.SOLANA_USDC_MINT, symbol: 'USDC', decimals: 6, per_gel: USDC_PER_GEL, delegated: false };
   if (process.env.SOLANA_TOKEN === 'off') return null;
   if (MOCK && process.env.SOLANA_TOKEN === 'mock') return { mint: MOCK_MINT, symbol: 'tGEL', decimals: 6, per_gel: 1, delegated: true };
@@ -57,6 +68,11 @@ function loadToken() {
 
 /** The SPL settlement token, or null for native SOL. */
 export const TOKEN = loadToken();
+/** The token program of the settlement asset: classic SPL, or Token-2022 for USDG. */
+const TOKEN_PROGRAM = new PublicKey(TOKEN?.program || SPL_TOKEN);
+const PARSED_PROGRAM = TOKEN?.program === TOKEN_2022 ? 'spl-token-2022' : 'spl-token';
+/** Coupon NFTs stay on the classic SPL token program whatever asset settles. */
+const COUPON_PROGRAM = new PublicKey(SPL_TOKEN);
 export const USDC_MINT = TOKEN?.mint || null; // kept for older call sites: the mint of whatever token settles
 export const ASSET = TOKEN ? TOKEN.symbol : 'SOL';
 const DECIMALS = TOKEN?.decimals ?? 9;
@@ -189,8 +205,8 @@ export async function devnet() {
   return connection;
 }
 
-export const tokenAccount = (owner, mint) =>
-  PublicKey.findProgramAddressSync([new PublicKey(owner).toBuffer(), TOKEN_PROGRAM.toBuffer(), new PublicKey(mint).toBuffer()], ATA_PROGRAM)[0];
+export const tokenAccount = (owner, mint, program = TOKEN_PROGRAM) =>
+  PublicKey.findProgramAddressSync([new PublicKey(owner).toBuffer(), program.toBuffer(), new PublicKey(mint).toBuffer()], ATA_PROGRAM)[0];
 
 /** Balance in the settlement asset's smallest unit (lamports, or token base units). */
 export async function balanceOf(address) {
@@ -371,7 +387,7 @@ export async function verifyAnchor(signature, { memo, owner, delegate, units }) 
   const signers = parsed.transaction.message.accountKeys.filter((k) => k.signer).map((k) => k.pubkey.toBase58());
   if (!signers.includes(owner)) return { ok: false, reason: "not signed by the user's wallet" };
   if (DELEGATED) {
-    const approve = instructions.find((ix) => ix.program === 'spl-token' && ix.parsed?.type === 'approveChecked');
+    const approve = instructions.find((ix) => ix.program === PARSED_PROGRAM && ix.parsed?.type === 'approveChecked');
     const info = approve?.parsed.info;
     if (!info || info.delegate !== delegate || info.owner !== owner || info.mint !== TOKEN.mint || Number(info.tokenAmount.amount) !== units) {
       return { ok: false, reason: 'the approval does not match the mandate budget' };
@@ -451,7 +467,7 @@ export async function verifyTransfer(signature, { to, minUnits, memo, from, auth
     if (TOKEN) {
       const destination = tokenAccount(to, TOKEN.mint).toBase58();
       const transfer = instructions.find(
-        (ix) => ix.program === 'spl-token' && ix.parsed?.type === 'transferChecked' && ix.parsed.info.destination === destination && ix.parsed.info.mint === TOKEN.mint,
+        (ix) => ix.program === PARSED_PROGRAM && ix.parsed?.type === 'transferChecked' && ix.parsed.info.destination === destination && ix.parsed.info.mint === TOKEN.mint,
       );
       if (!transfer) return { ok: false, reason: 'no token transfer to the expected wallet' };
       // "from" is the owner of the debited account (the wallet the money left), "authority" who signed for it.
@@ -485,9 +501,9 @@ export async function verifyTransfer(signature, { to, minUnits, memo, from, auth
 /** BurnChecked of one coupon NFT from the owner's token account; `authority` is the owner or its delegate. */
 function burnIx(ownerAddress, mint, authority) {
   return new TransactionInstruction({
-    programId: TOKEN_PROGRAM,
+    programId: COUPON_PROGRAM,
     keys: [
-      { pubkey: tokenAccount(ownerAddress, mint), isSigner: false, isWritable: true },
+      { pubkey: tokenAccount(ownerAddress, mint, COUPON_PROGRAM), isSigner: false, isWritable: true },
       { pubkey: new PublicKey(mint), isSigner: false, isWritable: true },
       { pubkey: authority, isSigner: true, isWritable: false },
     ],
@@ -512,11 +528,11 @@ export async function mintCouponNft(authority, ownerAddress, memo) {
   }
   const conn = await devnet();
   const rent = await conn.getMinimumBalanceForRentExemption(82);
-  const account = tokenAccount(ownerAddress, mint.publicKey);
+  const account = tokenAccount(ownerAddress, mint.publicKey, COUPON_PROGRAM);
   const transaction = new Transaction().add(
-    SystemProgram.createAccount({ fromPubkey: authority.publicKey, newAccountPubkey: mint.publicKey, lamports: rent, space: 82, programId: TOKEN_PROGRAM }),
+    SystemProgram.createAccount({ fromPubkey: authority.publicKey, newAccountPubkey: mint.publicKey, lamports: rent, space: 82, programId: COUPON_PROGRAM }),
     // InitializeMint2: 0 decimals, the Guard's key as mint authority, no freeze authority.
-    new TransactionInstruction({ programId: TOKEN_PROGRAM, keys: [{ pubkey: mint.publicKey, isSigner: false, isWritable: true }], data: Buffer.concat([Buffer.from([20, 0]), authority.publicKey.toBuffer(), Buffer.from([0])]) }),
+    new TransactionInstruction({ programId: COUPON_PROGRAM, keys: [{ pubkey: mint.publicKey, isSigner: false, isWritable: true }], data: Buffer.concat([Buffer.from([20, 0]), authority.publicKey.toBuffer(), Buffer.from([0])]) }),
     new TransactionInstruction({
       programId: ATA_PROGRAM,
       keys: [
@@ -525,13 +541,13 @@ export async function mintCouponNft(authority, ownerAddress, memo) {
         { pubkey: new PublicKey(ownerAddress), isSigner: false, isWritable: false },
         { pubkey: mint.publicKey, isSigner: false, isWritable: false },
         { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-        { pubkey: TOKEN_PROGRAM, isSigner: false, isWritable: false },
+        { pubkey: COUPON_PROGRAM, isSigner: false, isWritable: false },
       ],
       data: Buffer.from([1]),
     }),
     // MintToChecked: exactly one token.
     new TransactionInstruction({
-      programId: TOKEN_PROGRAM,
+      programId: COUPON_PROGRAM,
       keys: [
         { pubkey: mint.publicKey, isSigner: false, isWritable: true },
         { pubkey: account, isSigner: false, isWritable: true },
@@ -541,7 +557,7 @@ export async function mintCouponNft(authority, ownerAddress, memo) {
     }),
     // SetAuthority(MintTokens -> none): the supply is fixed at one for good.
     new TransactionInstruction({
-      programId: TOKEN_PROGRAM,
+      programId: COUPON_PROGRAM,
       keys: [
         { pubkey: mint.publicKey, isSigner: false, isWritable: true },
         { pubkey: authority.publicKey, isSigner: true, isWritable: false },
@@ -568,9 +584,9 @@ export async function approveCouponNft(owner, mint, delegateAddress, memo) {
   const conn = await devnet();
   const transaction = new Transaction().add(
     new TransactionInstruction({
-      programId: TOKEN_PROGRAM,
+      programId: COUPON_PROGRAM,
       keys: [
-        { pubkey: tokenAccount(ownerAddress, mint), isSigner: false, isWritable: true },
+        { pubkey: tokenAccount(ownerAddress, mint, COUPON_PROGRAM), isSigner: false, isWritable: true },
         { pubkey: new PublicKey(mint), isSigner: false, isWritable: false },
         { pubkey: new PublicKey(delegateAddress), isSigner: false, isWritable: false },
         { pubkey: owner.publicKey, isSigner: true, isWritable: false },
@@ -607,7 +623,7 @@ export async function readCouponNft(ownerAddress, mint) {
   const conn = await devnet();
   const supply = await conn.getTokenSupply(new PublicKey(mint)).catch(() => null);
   if (!supply) return { exists: false, amount: 0, delegate: null, burned: false };
-  const info = (await conn.getParsedAccountInfo(tokenAccount(ownerAddress, mint), 'confirmed')).value?.data?.parsed?.info;
+  const info = (await conn.getParsedAccountInfo(tokenAccount(ownerAddress, mint, COUPON_PROGRAM), 'confirmed')).value?.data?.parsed?.info;
   return {
     exists: true,
     amount: Number(info?.tokenAmount?.amount || 0),

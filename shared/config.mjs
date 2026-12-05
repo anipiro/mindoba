@@ -1,5 +1,6 @@
 // Shared configuration: ports, service URLs and data locations.
 // Every service reads this file and nothing else from the other services.
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,18 +14,45 @@ try {
 
 const BASE = Number(process.env.PORT_BASE || 4000);
 
-/** Merchant ids double as their sandbox bank client ids. Two tech shops and one grocery shop. */
-export const MERCHANTS = ['eleqtroni', 'iafi-teqnika', 'sakhli-market'];
+/** Where a new shop joins: one catalog file, `shops/<id>.json` (see shops/README.md). */
+export const SHOPS_DIR = process.env.MINDOBA_SHOPS || path.join(ROOT, 'shops');
+export const SHOP_ID = /^[a-z][a-z0-9-]{2,31}$/;
+
+const BUILT_IN = ['eleqtroni', 'iafi-teqnika', 'sakhli-market'];
+
+/** The shops that joined with one file. A file whose id is malformed or taken is skipped. */
+function joinedShops() {
+  let files = [];
+  try {
+    files = fs.readdirSync(SHOPS_DIR).filter((f) => f.endsWith('.json')).sort();
+  } catch {
+    return [];
+  }
+  const ids = [];
+  for (const file of files) {
+    const id = file.slice(0, -'.json'.length);
+    if (SHOP_ID.test(id) && !BUILT_IN.includes(id) && !ids.includes(id)) ids.push(id);
+  }
+  return ids.slice(0, 20);
+}
+
+/** Merchant ids double as their sandbox bank client ids. Two tech shops and one grocery shop, plus any that joined. */
+export const MERCHANTS = [...BUILT_IN, ...joinedShops()];
 
 export const PORTS = {
   console: BASE,
   eleqtroni: BASE + 101,
   'iafi-teqnika': BASE + 102,
   'sakhli-market': BASE + 103,
+  ...Object.fromEntries(MERCHANTS.slice(BUILT_IN.length).map((id, i) => [id, BASE + 104 + i])),
   bank: BASE + 200,
   guard: BASE + 300,
   agent: BASE + 400,
 };
+
+/** A shop's catalog file: built-in shops ship with the merchant service, joined shops live in SHOPS_DIR. */
+export const catalogPath = (id) =>
+  BUILT_IN.includes(id) ? path.join(ROOT, 'services', 'merchant', 'catalogs', `${id}.json`) : path.join(SHOPS_DIR, `${id}.json`);
 
 export const url = (service) => `http://127.0.0.1:${PORTS[service]}`;
 

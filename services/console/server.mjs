@@ -19,6 +19,7 @@ import { sign, sha256, loadPrivateKey, loadInternalToken, newId } from '../../sh
 import { loadWallet, walletAddresses, approveDelegate, revokeDelegate, readDelegation, mandateAnchorMemo, gelToUnits, DELEGATED, formatUnits, approveCouponNft, explorerTx } from '../../shared/solana.mjs';
 import { railAmountOf } from '../../shared/perks.mjs';
 import { draftMandate, searchWords, matchScore } from '../../shared/draft.mjs';
+import QRCode from 'qrcode';
 
 const firstLine = (error) => String(error?.message || error).split(/\r?\n/)[0];
 
@@ -421,6 +422,32 @@ export async function start() {
     return watch;
   });
 
+  // Sandbox: undoes what anyone with the public link may have switched (planted listings, sale prices,
+  // a bank told to decline, standing watches and tasks). Orders, perks and the journal stay as they are.
+  app.post('/api/demo/reset', async () => {
+    const shops = await Promise.all(
+      MERCHANTS.map((id) =>
+        call(`${url(id)}/admin/reset-demo`, { method: 'POST', body: {} })
+          .then((r) => ({ id, ok: r.ok }))
+          .catch(() => ({ id, ok: false })),
+      ),
+    );
+    const bank = await call(`${url('bank')}/admin/scenario`, { method: 'POST', body: { nextOutcome: 'approve' } }).then((r) => r.ok).catch(() => false);
+    let watchesCancelled = 0;
+    for (const w of watches.filter((x) => x.status === 'watching')) {
+      w.status = 'cancelled';
+      watchesCancelled += 1;
+    }
+    let schedulesCancelled = 0;
+    for (const t of schedules.filter((x) => x.status === 'scheduled')) {
+      t.status = 'cancelled';
+      schedulesCancelled += 1;
+    }
+    saveWatches();
+    saveSchedules();
+    return { shops, bank_reset: bank, watches_cancelled: watchesCancelled, schedules_cancelled: schedulesCancelled };
+  });
+
   // Sandbox: the best matching shop puts the product on sale just under the watch price, to show the trigger.
   app.post('/api/watches/:id/simulate-drop', async (req) => {
     const watch = watches.find((w) => w.id === req.params.id && w.status === 'watching');
@@ -619,6 +646,110 @@ export async function start() {
       'cache-control': 'no-store',
     });
     res.end(JSON.stringify(bundle, null, 2));
+  });
+
+  // Receipt: one shareable page per paid order, signed twice. The Guard's evidence signature covers the
+  // mandate, the cart and the payment; the console adds the user signature over the receipt itself. The QR
+  // code opens the Solana transaction (Solana rail) or this receipt (card rail). A gift keeps its prices hidden.
+  async function receiptOf(merchant, orderId) {
+    const shop = forward(await call(`${url(merchant)}/admin/state`));
+    const order = shop.orders.find((o) => o.order_id === orderId);
+    if (!order) throw new HttpError(404, 'order_not_found', orderId);
+    const guard = forward(await call(`${url('guard')}/evidence?order=${encodeURIComponent(orderId)}`));
+    const hide = Boolean(order.recipient?.hidePriceOnReceipt);
+    const receipt = {
+      type: 'MindobaReceipt',
+      version: 1,
+      order_id: order.order_id,
+      shop: { id: merchant, name: shop.name, name_en: shop.name_en },
+      created_at: order.created_at,
+      items: order.items.map((i) => (hide ? { title: i.title, qty: i.qty } : { title: i.title, qty: i.qty, unit_price: i.unit_price, line_total: i.line_total })),
+      ...(hide ? { prices_hidden: true } : { total: order.total }),
+      status: order.status,
+      rail: order.rail,
+      payment_reference: order.solana ? { signature: order.solana.signature, explorer_url: order.solana.explorer_url, memo: order.solana.memo } : { pay_id: order.pay_id, status: order.payment_status },
+      refund: order.refund && !order.refund.pending ? { amount: hide ? undefined : order.refund.amount, explorer_url: order.refund.explorer_url || null } : null,
+      return_until: order.return_until || null,
+      mandate_id: guard.evidence?.intent_mandate?.mandate?.id || null,
+      guard_evidence_sha256: sha256(guard.evidence),
+      guard_signature: guard.guard_signature,
+      guard_public_key: guard.evidence?.public_keys?.guard || null,
+    };
+    return { receipt, user_signature: sign({ receipt_sha256: sha256(receipt) }, userKey) };
+  }
+
+  app.get('/api/receipts/:merchant/:orderId/json', async (req, res) => {
+    const signed = await receiptOf(knownShop(req.params.merchant), req.params.orderId);
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-disposition': `attachment; filename="mindoba-receipt-${req.params.orderId}.json"`, 'cache-control': 'no-store' });
+    res.end(JSON.stringify(signed, null, 2));
+  });
+
+  app.get('/api/receipts/:merchant/:orderId', async (req, res) => {
+    const merchant = knownShop(req.params.merchant);
+    const { receipt, user_signature: userSignature } = await receiptOf(merchant, req.params.orderId);
+    const en = req.query.lang === 'en';
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || `127.0.0.1:${PORTS.console}`).split(',')[0].trim();
+    const proto = String(req.headers['x-forwarded-proto'] || (host.startsWith('127.0.0.1') || host.startsWith('localhost') ? 'http' : 'https')).split(',')[0].trim();
+    const self = `${proto}://${host}/api/receipts/${encodeURIComponent(merchant)}/${encodeURIComponent(receipt.order_id)}${en ? '?lang=en' : ''}`;
+    const target = receipt.payment_reference.explorer_url || self;
+    const qr = await QRCode.toString(target, { type: 'svg', margin: 1, color: { dark: '#1b1e24', light: '#ffffff' } });
+    const t = en
+      ? { title: 'Receipt', shop: 'Shop', items: 'Items', total: 'Total', hidden: 'Prices hidden: this is a gift', status: 'Status', rail: 'Paid with', ref: 'Payment reference', refund: 'Refund', returns: 'Returns until', mandate: 'Under mandate', scanChain: 'Scan to open the payment on Solana Devnet', scanSelf: 'Scan to open this receipt', guard: 'Guard signature (Ed25519)', user: 'User signature (Ed25519)', json: 'Download the signed receipt (JSON)', note: 'The Guard signature covers the mandate, the cart and the payment for this order. The user signature covers this receipt. Test money: card sandbox or Solana Devnet.', rails: { 'tbc-card': 'Card (sandbox)', 'solana-devnet': 'Solana Devnet' }, statuses: { paid: 'Paid', refunded: 'Refunded', delivered: 'Delivered' } }
+      : { title: 'ქვითარი', shop: 'მაღაზია', items: 'ნივთები', total: 'ჯამი', hidden: 'ფასები დამალულია: ეს საჩუქარია', status: 'სტატუსი', rail: 'გადახდა', ref: 'გადახდის იდენტიფიკატორი', refund: 'დაბრუნება', returns: 'დაბრუნება შესაძლებელია', mandate: 'მინდობილობა', scanChain: 'დაასკანერე და ნახე გადახდა Solana Devnet-ზე', scanSelf: 'დაასკანერე და გახსენი ეს ქვითარი', guard: 'Guard-ის ხელმოწერა (Ed25519)', user: 'მომხმარებლის ხელმოწერა (Ed25519)', json: 'ხელმოწერილი ქვითრის ჩამოტვირთვა (JSON)', note: 'Guard-ის ხელმოწერა ფარავს ამ შეკვეთის მინდობილობას, კალათას და გადახდას. მომხმარებლის ხელმოწერა ფარავს ამ ქვითარს. ფული სატესტოა: ბარათის sandbox ან Solana Devnet.', rails: { 'tbc-card': 'ბარათი (sandbox)', 'solana-devnet': 'Solana Devnet' }, statuses: { paid: 'გადახდილია', refunded: 'დაბრუნებულია', delivered: 'მიწოდებულია' } };
+    const row = (label, value) => (value ? `<tr><th>${label}</th><td>${value}</td></tr>` : '');
+    const ref = receipt.payment_reference.explorer_url
+      ? `<a href="${esc(receipt.payment_reference.explorer_url)}">${esc(String(receipt.payment_reference.signature).slice(0, 10))}…</a>`
+      : esc([receipt.payment_reference.pay_id, receipt.payment_reference.status].filter(Boolean).join(', '));
+    const shopName = en ? receipt.shop.name_en || receipt.shop.name : receipt.shop.name;
+    const when = receipt.created_at ? new Date(receipt.created_at) : null;
+    const stamp = when && !Number.isNaN(when.getTime()) ? `, ${when.toISOString().slice(0, 16).replace('T', ' ')} UTC` : '';
+    // The page is built in full before anything is sent, so an error still gets a clean 500.
+    const page = `<!doctype html><html lang="${en ? 'en' : 'ka'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>${t.title} ${esc(receipt.order_id)}</title>
+      <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&family=Noto+Sans+Georgian:wght@400;500&display=swap" rel="stylesheet">
+      <style>
+        body { margin: 0; background: #f6f7f9; color: #1b1e24; font: 15px/1.55 'Google Sans', 'Noto Sans Georgian', sans-serif; }
+        main { max-width: 560px; margin: 40px auto; background: #fff; border: 1px solid #e4e6eb; border-radius: 22px; padding: 28px 30px; }
+        .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+        .brand i { width: 30px; height: 30px; border-radius: 9px; background: #17694e; color: #fff; display: grid; place-items: center; font-style: normal; }
+        h1 { font-weight: 500; font-size: 26px; margin: 18px 0 2px; }
+        .meta { color: #5c6270; margin: 0 0 18px; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { text-align: left; vertical-align: top; padding: 8px 0; border-top: 1px solid #eef0f3; }
+        th { color: #5c6270; font-weight: 400; width: 40%; padding-right: 12px; }
+        .total td { font-size: 20px; font-weight: 500; }
+        .qr { display: flex; gap: 18px; align-items: center; margin: 22px 0 6px; padding: 14px; border: 1px solid #e4e6eb; border-radius: 16px; }
+        .qr svg { width: 128px; height: 128px; flex: none; }
+        code { font: 11.5px ui-monospace, Consolas, monospace; word-break: break-all; color: #5c6270; }
+        a { color: #17694e; }
+        .get { display: inline-block; margin-top: 16px; padding: 9px 16px; border-radius: 999px; background: #17694e; color: #fff; text-decoration: none; font-weight: 500; }
+        .note { color: #5c6270; font-size: 13px; margin-top: 16px; }
+        @media print { body { background: #fff; } main { border: 0; margin: 0 auto; } .get { display: none; } }
+      </style></head><body><main>
+      <div class="brand"><i>მ</i>${en ? 'Mindoba' : 'მინდობა'}</div>
+      <h1>${t.title}</h1>
+      <p class="meta">${esc(receipt.order_id)}${esc(stamp)}</p>
+      <table>
+        ${row(t.shop, esc(shopName))}
+        ${row(t.items, receipt.items.map((i) => `${i.qty} × ${esc(i.title)}${i.line_total !== undefined ? ` <span style="float:right">${esc(i.line_total)} ₾</span>` : ''}`).join('<br>'))}
+        ${receipt.prices_hidden ? row(t.total, t.hidden) : `<tr class="total"><th>${t.total}</th><td>${esc(receipt.total)} ₾</td></tr>`}
+        ${row(t.status, esc(t.statuses[receipt.status] || receipt.status))}
+        ${row(t.rail, esc(t.rails[receipt.rail] || receipt.rail))}
+        ${row(t.ref, ref)}
+        ${row(t.refund, receipt.refund ? `${receipt.refund.amount !== undefined ? `${esc(receipt.refund.amount)} ₾` : '✓'}${receipt.refund.explorer_url ? `, <a href="${esc(receipt.refund.explorer_url)}">Explorer</a>` : ''}` : '')}
+        ${row(t.returns, receipt.status === 'paid' ? esc(receipt.return_until) : '')}
+        ${row(t.mandate, `<code>${esc(receipt.mandate_id)}</code>`)}
+      </table>
+      <div class="qr">${qr}<p>${receipt.payment_reference.explorer_url ? t.scanChain : t.scanSelf}</p></div>
+      <table>
+        ${row(t.guard, `<code>${esc(receipt.guard_signature)}</code>`)}
+        ${row(t.user, `<code>${esc(userSignature)}</code>`)}
+      </table>
+      <a class="get" href="/api/receipts/${encodeURIComponent(merchant)}/${encodeURIComponent(receipt.order_id)}/json">${t.json}</a>
+      <p class="note">${t.note}</p>
+    </main></body></html>`;
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(page);
   });
 
   // Dispute file: one printable page with everything a human reviewer needs

@@ -308,7 +308,11 @@ test('Solana rail: a mandate can be signed for Devnet and the cart carries the s
   assert.equal(mandate.payment_rail, 'solana-devnet');
   const { cart } = await use('eleqtroni__create_checkout', { items: [{ sku: 'EL-JBL-T520', qty: 1 }] });
   assert.equal(cart.solana.network, 'solana-devnet');
-  assert.equal(cart.solana.lamports, 15_400_000);
+  if (process.env.SOLANA_SETTLE === 'usdg') {
+    // Paxos USDG (Token-2022) settles instead of native SOL: the quote is in USDG base units.
+    assert.equal(cart.solana.asset, 'USDG');
+    assert.equal(cart.solana.amount, Math.round(cart.total * Number(process.env.USDG_PER_GEL || process.env.USDC_PER_GEL || 0.37) * 1e6));
+  } else assert.equal(cart.solana.lamports, 15_400_000);
   assert.match(cart.solana.pay_to, /^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
 });
 
@@ -582,6 +586,18 @@ test('the Guard signs the audit chain head and the dispute bundle verifies end t
   assert.ok(verify(evidence.audit_head.payload, evidence.audit_head.signature, keys['mindoba-guard']));
   const { user_signature: userSignature, ...unsigned } = bundle;
   assert.ok(verify({ bundle_sha256: sha256(unsigned) }, userSignature, keys.user));
+
+  const signed = (await call(`${url('console')}/api/receipts/eleqtroni/${order.order_id}/json`)).data;
+  assert.equal(signed.receipt.order_id, order.order_id);
+  assert.equal(signed.receipt.mandate_id, mandateId);
+  assert.equal(signed.receipt.payment_reference.signature, order.solana.signature);
+  assert.ok(signed.receipt.guard_signature && signed.receipt.guard_evidence_sha256);
+  assert.ok(verify({ receipt_sha256: sha256(signed.receipt) }, signed.user_signature, keys.user));
+  const page = await fetch(`${url('console')}/api/receipts/eleqtroni/${order.order_id}?lang=en`);
+  const html = await page.text();
+  assert.equal(page.status, 200);
+  assert.match(html, /<svg[^>]*>/);
+  assert.match(html, /Scan to open the payment on Solana Devnet/);
 });
 
 /** A request as it would arrive through a public tunnel: another Host, a forwarding header. */

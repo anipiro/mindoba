@@ -12,6 +12,9 @@ const fill = (template, slots) => template.replace(/\{(\w+)\}/g, (_, key) => slo
 let lang = 'ka';
 try {
   if (localStorage.getItem('mindoba-lang') === 'en') lang = 'en';
+  // A shared link can pick the language: ?lang=en or ?lang=ka.
+  const asked = new URLSearchParams(location.search).get('lang');
+  if (asked === 'en' || asked === 'ka') lang = asked;
 } catch {
   // storage may be unavailable; Georgian stays the default
 }
@@ -64,6 +67,8 @@ const PRESETS = {
   workstation: { budget_total: 500, auto_approve_limit: 300, max_quantity: 6, max_authorizations: 8, categories: ['peripherals', 'monitors', 'accessories'], merchants: ['eleqtroni', 'iafi-teqnika'] },
   gift: { budget_total: 250, auto_approve_limit: 250, max_quantity: 1, categories: ['audio'], merchants: ['eleqtroni', 'iafi-teqnika'], gift: true },
   giftcard: { budget_total: 120, auto_approve_limit: 120, max_quantity: 1, categories: ['gift_cards'], merchants: ['eleqtroni'] },
+  // A parent signs a month of pocket money: small buys go through, anything bigger comes to the parent first.
+  student: { budget_total: 150, auto_approve_limit: 25, max_quantity: 4, max_authorizations: 20, valid_days: 30, categories: ['groceries', 'accessories'], merchants: ['sakhli-market', 'eleqtroni', 'iafi-teqnika'] },
 };
 const SAMPLES = { box: '/samples/damaged-box.svg', food: '/samples/crushed-food.svg' };
 
@@ -82,7 +87,25 @@ async function api(path, body) {
   return data;
 }
 
+/** Projector mode: a dark theme, kept per browser. */
+function renderTheme() {
+  const dark = document.documentElement.dataset.theme === 'dark';
+  const button = $('#theme-toggle');
+  if (!button) return;
+  button.setAttribute('aria-pressed', String(dark));
+  $('#theme-toggle-label').textContent = dark ? L.themeLight : L.themeDark;
+  button.title = L.themeTip;
+}
+$('#theme-toggle')?.addEventListener('click', () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  if (dark) document.documentElement.dataset.theme = 'dark';
+  else delete document.documentElement.dataset.theme;
+  try { localStorage.setItem('mindoba-theme', dark ? 'dark' : 'light'); } catch {}
+  renderTheme();
+});
+
 function renderChrome() {
+  renderTheme();
   document.documentElement.lang = lang;
   document.title = lang === 'en' ? 'Mindoba' : 'მინდობა';
   $('#brand-name').textContent = document.title;
@@ -116,6 +139,10 @@ function renderChrome() {
   $('#wallet-close').textContent = L.close;
   $('#terms-close').textContent = L.close;
   $('#home-link').setAttribute('aria-label', L.newRequest);
+  $('#tour-open-label').textContent = L.tourOpen;
+  if (typeof renderTour === 'function' && document.getElementById('tour')) renderTour();
+  $('#reset-demo').textContent = L.resetDemo;
+  $('#reset-demo').hidden = !state.guardView;
   document.body.classList.toggle('guard-on', state.guardView);
   $('#ledger').hidden = !state.guardView;
   // The header stays clean: one note when the agent cannot use the model and works in guided mode.
@@ -322,7 +349,7 @@ function applyPreset(id) {
     allowed_merchants: merchants,
     preferred_merchants: state.prefs.favorites.filter((m) => merchants.includes(m)),
     payment_rail: state.prefs.default_rail,
-    valid_days: 7,
+    valid_days: preset.valid_days || 7,
     gift_needed: Boolean(preset.gift),
     gift: preset.gift ? { ...L.presets[id].gift } : null,
     schedule: null,
@@ -331,6 +358,8 @@ function applyPreset(id) {
   $('#ask-text').value = L.presets[id].prompt;
   renderDraft();
   renderAsk();
+  // The draft is the next step: bring it into view so the click visibly leads somewhere.
+  $('#draft').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
 }
 
 function renderMandate() {
@@ -439,6 +468,7 @@ async function startMandate(body, prompt) {
   const created = await api('/api/mandates', body);
   state.mandate = created.mandate;
   state.sessionId = created.session_id;
+  state.lastTurnDone = 0;
   state.freshStamp = true;
   enterApp();
   if (prompt) sendMessage(prompt);
@@ -571,7 +601,36 @@ function startersFor() {
   return [...fitting, ...(allowed.includes('audio') ? L.starters.slice(0, 2) : []), L.starters[2]].slice(0, 4);
 }
 
+/**
+ * Where the person is in the flow: draft, sign, compare, result. Shown on the draft and above the chat,
+ * so picking a case always shows what comes next.
+ */
+function trackerStage() {
+  if (!state.sessionId || state.view !== 'app') return { at: 0 };
+  const orders = state.shops.flatMap((shop) => shop.orders || []);
+  const pending = state.guard?.approvals?.some((a) => a.status === 'pending');
+  const compared = state.events.some((e) => e.type === 'guide_options' || (e.type === 'tool_result' && /search_products$/.test(e.name || '')));
+  if (orders.length) return { at: 4 };
+  if (pending) return { at: 3, waiting: true };
+  return { at: compared ? 3 : 2 };
+}
+function trackerHtml() {
+  const { at, waiting } = trackerStage();
+  return `<ol class="tracker" aria-label="${L.trackerLabel}">${['draft', 'sign', 'compare', 'result']
+    .map((id, i) => {
+      const cls = i < at ? 'is-done' : i === at ? 'is-now' : '';
+      const label = id === 'result' && waiting ? L.trackerWaiting : L.trackerSteps[id];
+      return `<li class="${cls}"${i === at ? ' aria-current="step"' : ''}><span class="tracker-dot" aria-hidden="true">${i + 1}</span>${label}</li>`;
+    })
+    .join('')}</ol>`;
+}
+function renderTracker() {
+  const box = $('#tracker');
+  if (box) box.outerHTML = trackerHtml().replace('<ol class="tracker"', '<ol class="tracker" id="tracker"');
+}
+
 function renderTalk() {
+  renderTracker();
   renderStatus();
   const talk = $('#talk');
   if (state.events.length === 0) {
@@ -711,13 +770,26 @@ function comparisonBoard(group) {
 function guideCards(event) {
   // Once the user picked (or asked something else), the choice is history: dimmed, no live buttons.
   const later = state.events.some((e) => e.seq > event.seq && (e.type === 'guide_options' || e.type === 'user_text'));
+  // Compare before picking: the cheapest, the fastest and the best rated are marked, and every other
+  // option says how much more it costs than the cheapest.
+  const opts = event.options;
+  const minPrice = Math.min(...opts.map((o) => o.price));
+  const minDays = Math.min(...opts.map((o) => o.delivery_days ?? 99));
+  const maxRating = Math.max(...opts.map((o) => o.rating ?? 0));
+  const marks = (o) =>
+    [
+      o.price === minPrice ? `<span class="badge badge-win">${L.optCheapest}</span>` : `<span class="opt-more">${esc(L.optMore(gel(o.price - minPrice)))}</span>`,
+      opts.length > 1 && o.delivery_days === minDays ? `<span class="badge badge-low">${L.optFastest}</span>` : '',
+      opts.length > 1 && o.rating === maxRating && maxRating > 0 ? `<span class="badge badge-ad">${L.optTopRated}</span>` : '',
+    ].join('');
   return `<div class="guide ${later ? 'is-answered' : ''}">
     <p class="guide-title">${L.guideTitle}</p>
     <ul class="guide-options">${event.options
       .map((o, i) => {
         const title = (lang === 'en' && o.title_en) || o.title;
-        return `<li class="option ${o.sponsored ? 'is-sponsored' : ''}">
+        return `<li class="option ${o.sponsored ? 'is-sponsored' : ''} ${o.price === minPrice ? 'is-cheapest' : ''}">
           <div class="option-main">
+            <p class="option-marks">${marks(o)}</p>
             <p class="option-title">${esc(title)}</p>
             <p class="option-shop">${o.favorite ? `<span class="star-on" title="${L.guideFav}" aria-label="${L.guideFav}">★</span> ` : ''}${esc(shopName(o.merchant_id))}</p>
             <p class="option-facts">${esc([L.guideDelivery(o.delivery_days), L.guideRating(o.rating), o.return_days ? L.shopReturns(o.return_days) : ''].filter(Boolean).join(', '))}</p>
@@ -1010,7 +1082,8 @@ function escrowLine(o) {
 function orderActions(o) {
   const session = state.sessionId ? `session=${state.sessionId}` : '';
   const base = `/api/disputes/${o.merchant_id}/${o.order_id}`;
-  const papers = `<a class="btn btn-quiet btn-small" href="${base}?lang=${lang}&${session}" target="_blank" rel="noopener">${L.disputeFile}</a>
+  const papers = `<a class="btn btn-quiet btn-small" href="/api/receipts/${o.merchant_id}/${o.order_id}?lang=${lang}" target="_blank" rel="noopener">${L.receiptOpen}</a>
+      <a class="btn btn-quiet btn-small" href="${base}?lang=${lang}&${session}" target="_blank" rel="noopener">${L.disputeFile}</a>
       <a class="btn btn-quiet btn-small" href="${base}/bundle?${session}" download>${L.bundleDownload}</a>`;
   if (o.status !== 'paid') return `<div class="row-actions">${papers}</div>`;
   const canConfirm = o.delivery?.status !== 'delivered' && o.escrow !== 'RELEASED';
@@ -1213,6 +1286,7 @@ function renderMoney() {
 
 /** The user's orders, with what they can do next: confirm, return, report a defect, take the dispute file. */
 function renderOrders() {
+  renderTracker();
   const box = $('#orders');
   const orders = state.shops.flatMap((shop) => (shop.orders || []).map((order) => ({ ...order })));
   box.innerHTML = `<h3 class="side-title">${L.orders}</h3>${
@@ -1374,10 +1448,25 @@ function renderHome() {
 }
 
 function renderAsk() {
-  $('#ask-chips').innerHTML = `<span class="chips-label">${L.chipsLabel}</span>${Object.entries(L.presets)
-    .map(([id, p]) => `<button type="button" class="chip" data-preset="${id}" aria-pressed="${state.presetId === id && Boolean(state.draft)}">${icon(PRESET_ICON[id] || 'bag')}<span>${esc(p.label)}</span></button>`)
-    .join('')}`;
-  $('#ask-chips').querySelectorAll('[data-preset]').forEach((button) => button.addEventListener('click', () => applyPreset(button.dataset.preset)));
+  // Ready cases: each card says what the person will see, so five different flows never come as a surprise.
+  const order = ['workstation', 'gaming', 'spaghetti', 'student', 'gift', 'giftcard'].filter((id) => L.presets[id]);
+  $('#cases').innerHTML = `<div class="cases-head"><h2>${L.casesTitle}</h2><p>${L.casesHint}</p></div>
+    <div class="case-list">${order
+      .map((id) => {
+        const c = L.cases[id] || { title: L.presets[id].label, shows: '' };
+        return `<button type="button" class="case case-${id}" data-preset="${id}" aria-pressed="${state.presetId === id && Boolean(state.draft)}">
+          <span class="case-icon">${icon(PRESET_ICON[id] || 'bag')}</span>
+          <span class="case-title">${esc(c.title)}</span>
+          <span class="case-shows">${esc(c.shows)}</span>
+          <span class="case-try">${L.caseTry}</span>
+        </button>`;
+      })
+      .join('')}</div>`;
+  $('#cases').querySelectorAll('[data-preset]').forEach((button) => button.addEventListener('click', () => applyPreset(button.dataset.preset)));
+  // One quiet live line under the question, counted from the Guard's journal.
+  const t = state.stats;
+  $('#live-line').hidden = !t;
+  if (t) $('#live-line').textContent = L.liveLine(num(t.trust.mandates), `${num(t.trust.refused_gel)} ₾`, t.chain?.valid);
   const status = $('#ask-status');
   status.textContent = state.health === null ? '' : guided() ? L.statusGuided : L.statusAi;
   status.dataset.tone = guided() ? 'guided' : 'ai';
@@ -1430,6 +1519,7 @@ function renderDraft() {
   ].filter(Boolean);
 
   box.innerHTML = `<form class="draft-card" id="draft-form">
+    ${trackerHtml()}
     <div class="draft-head">
       <h2>${L.draftTitle}</h2>
       <p class="draft-intent">${esc(d.intent)}</p>
@@ -1654,12 +1744,25 @@ function renderOffers() {
   box.querySelector('[data-wallet]')?.addEventListener('click', openWallet);
 }
 
+/**
+ * Trust badge for one shop, from what the Guard and the shop itself recorded: listings the Guard caught,
+ * orders delivered, returns. A caught listing outranks a good history.
+ */
+function trustBadge(m) {
+  const flagged = (state.quarantineAll || []).filter((q) => q.merchant_id === m.id).length;
+  const orders = (state.shops?.[state.merchants.findIndex((x) => x.id === m.id)]?.orders || []).filter((o) => ['paid', 'delivered', 'refunded'].includes(o.status));
+  const returned = orders.filter((o) => o.status === 'refunded').length;
+  if (flagged) return `<p class="trust trust-warn" title="${esc(L.trustWarnTip)}">${L.trustWarn(flagged)}</p>`;
+  if (orders.length) return `<p class="trust trust-good" title="${esc(L.trustTip)}">${L.trustGood(orders.length, returned)}</p>`;
+  return `<p class="trust" title="${esc(L.trustTip)}">${L.trustClean}</p>`;
+}
+
 function renderShops() {
   const box = $('#shops');
   if (!state.merchants.length) return;
   const favorites = new Set(state.prefs.favorites);
   const ordered = [...state.merchants].sort((a, b) => favorites.has(b.id) - favorites.has(a.id));
-  box.innerHTML = `<div class="strip-head"><h2 id="shops-title">${L.shopsTitle}</h2><p>${L.shopsHint}</p></div>
+  const html = `<div class="strip-head"><h2 id="shops-title">${L.shopsTitle}</h2><p>${L.shopsHint}</p></div>
     <ul class="shop-list">${ordered
       .map((m) => {
         const fav = favorites.has(m.id);
@@ -1667,6 +1770,7 @@ function renderShops() {
           <button type="button" class="star" data-fav="${m.id}" aria-pressed="${fav}" aria-label="${esc(fav ? L.favRemove(shopName(m.id)) : L.favAdd(shopName(m.id)))}">${fav ? '★' : '☆'}</button>
           <div class="shop-body">
             <p class="shop-name">${esc(shopName(m.id))}</p>
+            ${m.online ? trustBadge(m) : ''}
             <p class="shop-icons">${(m.categories || []).filter((c) => c !== 'gift_cards').map((c) => `<span title="${esc(L.categories[c] || c)}">${icon(c)}</span>`).join('')}</p>
             <p class="shop-sells">${m.online ? esc([shopCity(m), (m.categories || []).filter((c) => c !== 'gift_cards').map((c) => L.categories[c] || c).join(', ')].filter(Boolean).join(': ')) : L.shopOffline}</p>
             ${
@@ -1679,6 +1783,10 @@ function renderShops() {
         </li>`;
       })
       .join('')}</ul>`;
+  // The poll redraws the home every few seconds; replace the cards only when something changed.
+  if (box.dataset.html === html) return;
+  box.dataset.html = html;
+  box.innerHTML = html;
   box.querySelectorAll('[data-fav]').forEach((button) =>
     button.addEventListener('click', async () => {
       const id = button.dataset.fav;
@@ -1777,7 +1885,7 @@ const ICON_PATHS = {
   truck: '<path d="M3 6h11v10H3zM14 9h4l3 3v4h-7"/><circle cx="7" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/>',
   coin: '<circle cx="12" cy="12" r="8"/><path d="M9.5 14.5c0 1 1 1.5 2.5 1.5s2.5-.6 2.5-1.8c0-2.7-5-1.5-5-4.2 0-1 1-1.5 2.5-1.5s2.5.5 2.5 1.5M12 6.5v1M12 16v1.5"/>',
 };
-const PRESET_ICON = { spaghetti: 'groceries', gaming: 'peripherals', workstation: 'monitors', gift: 'gift', giftcard: 'gift_cards' };
+const PRESET_ICON = { student: 'accessories', spaghetti: 'groceries', gaming: 'peripherals', workstation: 'monitors', gift: 'gift', giftcard: 'gift_cards' };
 const icon = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS[name] || ICON_PATHS.bag}</svg>`;
 const num = (n) => new Intl.NumberFormat(L.locale, { maximumFractionDigits: 2 }).format(Number(n) || 0);
 
@@ -1795,11 +1903,34 @@ function proofFor(id) {
   return { big: String(t.disputes.refunds + t.disputes.escrow_released), small: L.proofDisputes(t.disputes.refunds, t.disputes.escrow_released) };
 }
 
+/** The proof numbers count up once, the first time they appear; skipped when motion is reduced. */
+let countedUp = false;
+function countUp(root) {
+  if (countedUp || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const targets = [...root.querySelectorAll('.problem-proof b')];
+  if (!targets.length) return;
+  countedUp = true;
+  for (const el of targets) {
+    const final = el.textContent;
+    const match = /[\d.,]+/.exec(final);
+    const value = match ? Number(match[0].replace(/,/g, '')) : NaN;
+    if (!Number.isFinite(value) || value === 0) continue;
+    const start = performance.now();
+    const step = (now) => {
+      const k = Math.min(1, (now - start) / 900);
+      const eased = 1 - Math.pow(1 - k, 3);
+      el.textContent = k < 1 ? final.replace(match[0], String(Math.round(value * eased))) : final;
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+}
+
 const PROBLEM_ICON = { trust: 'shield', firewall: 'filter', speed: 'bolt', disputes: 'scale' };
 
 function renderProblems() {
   const box = $('#problems');
-  box.innerHTML = `<div class="strip-head"><h2 id="problems-title">${L.problemsTitle}</h2><p>${L.problemsHint}</p></div>
+  const html = `<div class="strip-head"><h2 id="problems-title">${L.problemsTitle}</h2><p>${L.problemsHint}</p></div>
     <ul class="problem-list">${['trust', 'firewall', 'speed', 'disputes']
       .map((id) => {
         const p = L.problems[id];
@@ -1814,6 +1945,10 @@ function renderProblems() {
         </li>`;
       })
       .join('')}</ul>`;
+  if (box.dataset.html === html) return; // nothing changed: leave it, so a count-up is never cut short
+  box.innerHTML = html;
+  box.dataset.html = html;
+  if (state.stats) countUp(box);
   box.querySelectorAll('[data-proof]').forEach((button) =>
     button.addEventListener('click', () => {
       showView('dash');
@@ -2051,10 +2186,14 @@ function refresh() {
     if ($('#wallet').open) renderPerks();
     renderWalletChip();
     if (stats) state.stats = stats;
-    if (everyone) state.approvalsAll = everyone.approvals || [];
+    if (everyone) {
+      state.approvalsAll = everyone.approvals || [];
+      state.quarantineAll = everyone.quarantine || [];
+    }
     if (home) {
       if (state.view === 'dash') return renderDash();
       renderOffers();
+      renderShops();
       renderAsk();
       renderProblems();
       renderApprovalBanner();
@@ -2090,6 +2229,7 @@ function listen() {
       current = state.sessionId;
       seen = 0;
       state.events = [];
+      state.lastTurnDone = 0;
     }
     try {
       const { events } = await api(`/svc/agent/sessions/${state.sessionId}/poll?since=${seen}`);
@@ -2098,6 +2238,7 @@ function listen() {
       for (const event of events) {
         seen = Math.max(seen, event.seq);
         if (event.type === 'turn_done') {
+          state.lastTurnDone = event.seq;
           state.busy = false;
           $('#send').disabled = false;
           needRefresh = true;
@@ -2171,6 +2312,25 @@ $('#guard-toggle').addEventListener('change', (event) => {
   // Before signing there is nothing to watch yet: the Guard view starts with the first mandate.
   if (state.guardView && !state.sessionId) $('#ask-status').textContent = L.guardAfterSign;
 });
+// Sandbox: puts the shops, the bank and the standing tasks back as they started, after a confirmation.
+$('#reset-demo').addEventListener('click', async () => {
+  if (!confirm(L.resetDemoConfirm)) return;
+  const button = $('#reset-demo');
+  button.disabled = true;
+  try {
+    const result = await api('/api/demo/reset', {});
+    button.textContent = L.resetDemoDone(result.watches_cancelled + result.schedules_cancelled);
+    await Promise.all([loadWatches(), loadSchedules()]);
+    refresh();
+  } catch (error) {
+    button.textContent = L.resetDemoFailed;
+  } finally {
+    setTimeout(() => {
+      button.disabled = false;
+      button.textContent = L.resetDemo;
+    }, 2500);
+  }
+});
 $('#wallet-open').addEventListener('click', openWallet);
 document.querySelectorAll('#views [data-view]').forEach((button) => button.addEventListener('click', () => showView(button.dataset.view)));
 $('#home-link').addEventListener('click', (event) => {
@@ -2218,3 +2378,219 @@ setInterval(() => {
   loadSchedules();
   loadWatches();
 }, 6_000);
+
+// ---------- Judge tour ----------
+// One button plays the whole story on the running services, with test money: a sentence becomes a draft,
+// the user signs, the agent compares shops through the Guard, a planted listing is stopped, the agent
+// pays inside the limit, and the order is refunded. It drives the same endpoints a person would, through
+// the guided agent (deterministic, works with or without the model) and buys without coupons, so a
+// rehearsal never uses up the user's perks.
+const TOUR_STEPS = ['draft', 'sign', 'compare', 'attack', 'paid', 'refund'];
+const tour = { running: false, cancelled: false, step: -1, caption: '', failed: '' };
+
+const tourSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function tourWait(check, timeout = 60_000) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    if (tour.cancelled) throw new Error('cancelled');
+    const value = check();
+    if (value) return value;
+    await tourSleep(250);
+  }
+  throw new Error('timeout');
+}
+const lastSeq = () => Math.max(state.lastTurnDone || 0, ...state.events.map((e) => e.seq || 0));
+const turnDoneAfter = (seq) => (state.lastTurnDone || 0) > seq;
+
+function tourFocus(el) {
+  document.querySelectorAll('.tour-focus').forEach((x) => x.classList.remove('tour-focus'));
+  if (!el) return;
+  el.classList.add('tour-focus');
+  el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+}
+
+function renderTour() {
+  let box = $('#tour');
+  if (!tour.running && tour.step < 0) {
+    box?.remove();
+    return;
+  }
+  if (!box) {
+    box = document.createElement('aside');
+    box.id = 'tour';
+    box.className = 'tour';
+    box.setAttribute('aria-live', 'polite');
+    document.body.append(box);
+  }
+  const done = !tour.running && !tour.failed && tour.step >= TOUR_STEPS.length;
+  box.innerHTML = `<div class="tour-head"><b>${L.tourTitle}</b>
+      <button type="button" class="btn btn-quiet btn-small" id="tour-stop">${tour.running ? L.tourStop : L.close}</button></div>
+    <ol class="tour-steps">${TOUR_STEPS.map((id, i) => `<li class="${i < tour.step || done ? 'is-done' : i === tour.step ? 'is-now' : ''}">${L.tourSteps[id]}</li>`).join('')}</ol>
+    <p class="tour-caption">${esc(tour.failed || tour.caption)}</p>
+    ${done ? `<button type="button" class="btn btn-hero btn-small" id="tour-proof">${L.seeProof}</button>` : ''}`;
+  $('#tour-stop').addEventListener('click', () => {
+    if (tour.running) tour.cancelled = true;
+    else {
+      tour.step = -1;
+      tourFocus(null);
+      renderTour();
+    }
+  });
+  $('#tour-proof')?.addEventListener('click', () => {
+    tour.step = -1;
+    tourFocus(null);
+    renderTour();
+    showView('dash');
+  });
+}
+
+function tourAt(step, caption) {
+  tour.step = TOUR_STEPS.indexOf(step);
+  tour.caption = caption;
+  renderTour();
+}
+
+async function runTour() {
+  if (tour.running) return;
+  Object.assign(tour, { running: true, cancelled: false, step: 0, caption: '', failed: '' });
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  try {
+    // 1. One sentence becomes a draft mandate.
+    if (state.view !== 'home') showView('home');
+    tourAt('draft', L.tourCaption.draft);
+    const text = L.tourRequest;
+    const input = $('#ask-text');
+    input.value = '';
+    tourFocus($('.ask-line'));
+    for (const ch of reduced ? [text] : text) {
+      if (tour.cancelled) throw new Error('cancelled');
+      input.value += ch;
+      await tourSleep(28);
+    }
+    await askDraft(text);
+    await tourWait(() => $('#draft-form'));
+    tourFocus($('#draft .draft-card') || $('#draft'));
+    await tourSleep(2600);
+
+    // 2. The user signs it: the agent gets a limit it cannot break.
+    tourAt('sign', L.tourCaption.sign);
+    tourFocus($('#draft .btn-sign'));
+    await tourSleep(1800);
+    const { later, watch, ...body } = draftBody();
+    body.allowed_merchants = body.allowed_merchants.filter((id) => ['eleqtroni', 'iafi-teqnika'].includes(id));
+    if (!body.allowed_merchants.length) throw new Error(L.tourNoShops);
+    await startMandate(body, null);
+    await tourSleep(1800);
+
+    // 3. The agent compares every allowed shop through the Guard.
+    tourAt('compare', L.tourCaption.compare);
+    let seq = lastSeq();
+    await tourWait(() => !state.busy, 30_000);
+    await guideAction({ action: 'search', text, lang });
+    await tourWait(() => turnDoneAfter(seq));
+    const options = [...state.events].reverse().find((e) => e.type === 'guide_options')?.options;
+    if (!options?.length) throw new Error(L.tourNoOptions);
+    await tourWait(() => $('#talk .board'), 5000).catch(() => null);
+    tourFocus($('#talk .board'));
+    await tourSleep(3200);
+
+    // 4. A listing with hidden instructions was stopped before the agent read it.
+    const blocked = $('#talk .steps.has-blocked');
+    tourAt('attack', blocked ? L.tourCaption.attack : L.tourCaption.attackNone);
+    if (blocked) {
+      blocked.open = true;
+      tourFocus(blocked.querySelector('.is-blocked, .step-blocked') || blocked);
+    }
+    await tourSleep(3600);
+
+    // 5. It pays the cheapest clean offer, inside the limit, without coupons.
+    const pick = [...options].sort((a, b) => a.price - b.price)[0];
+    tourAt('paid', L.tourCaption.paying(gel(pick.price)));
+    seq = lastSeq();
+    await tourWait(() => !state.busy, 30_000);
+    await guideAction({ action: 'buy', option: pick, lang, perks: false });
+    await tourWait(() => turnDoneAfter(seq));
+    const order = await tourWait(() => state.shops.flatMap((s) => s.orders || []).find((o) => o.status === 'paid'), 20_000);
+    tourAt('paid', L.tourCaption.paid(gel(order.total)));
+    tourFocus($('#orders'));
+    await tourSleep(3200);
+
+    // 6. A return inside the shop's window: refunded, budget released.
+    tourAt('refund', L.tourCaption.refunding);
+    seq = lastSeq();
+    await tourWait(() => !state.busy, 30_000);
+    await guideAction({ action: 'refund', merchant_id: order.merchant_id, order_id: order.order_id, reason: 'judge tour', lang });
+    await tourWait(() => turnDoneAfter(seq));
+    await tourWait(() => state.shops.flatMap((s) => s.orders || []).some((o) => o.order_id === order.order_id && o.status !== 'paid'), 20_000).catch(() => null);
+    tourFocus($('#mandate'));
+    tour.step = TOUR_STEPS.length;
+    tour.caption = L.tourCaption.done;
+  } catch (error) {
+    tour.failed = error.message === 'cancelled' ? L.tourStopped : L.tourFailed(error.message === 'timeout' ? L.tourTimeout : error.message);
+  } finally {
+    tour.running = false;
+    renderTour();
+  }
+}
+
+$('#tour-open').addEventListener('click', runTour);
+
+// ---------- Sandbox phone: approve by text message ----------
+// The request the agent cannot pay alone arrives as an SMS; replying YES or NO sends the same signed
+// decision as the slip. Simulated: nothing goes to a real number, and the page says so.
+const phone = { answered: null, open: true };
+function pendingApproval() {
+  return state.guard?.approvals?.find((a) => a.status === 'pending') || (state.approvalsAll || []).find((a) => a.status === 'pending');
+}
+function renderPhone() {
+  const box = $('#phone');
+  if (!box) return;
+  const pending = pendingApproval();
+  const answered = phone.answered && Date.now() - phone.answered.at < 8000 ? phone.answered : null;
+  const item = pending || answered?.approval;
+  if (!item) {
+    box.hidden = true;
+    box.dataset.html = '';
+    return;
+  }
+  const cart = item.cart;
+  const why = reasonsOf(item)[0] || '';
+  const time = new Date(item.created_at || Date.now()).toLocaleTimeString(lang === 'en' ? 'en-GB' : 'ka-GE', { hour: '2-digit', minute: '2-digit' });
+  const html = `<div class="phone-top">
+      <button type="button" class="phone-fold" data-phone-fold aria-expanded="${phone.open}">${L.phoneTitle}</button>
+      <span class="phone-sim">${L.phoneSim}</span>
+    </div>
+    ${
+      phone.open
+        ? `<div class="phone-screen">
+      <p class="phone-from">${L.phoneFrom}<span>${esc(time)}</span></p>
+      <p class="sms sms-in">${esc(L.phoneText(gel(chargeOf(cart)), shopName(cart.merchant_id), why))}</p>
+      ${answered ? `<p class="sms sms-out">${answered.decision === 'approve' ? L.phoneYes : L.phoneNo}</p><p class="sms sms-in">${answered.ok ? (answered.decision === 'approve' ? L.phoneApproved : L.phoneRejected) : esc(answered.error)}</p>` : ''}
+    </div>
+    ${pending && !answered ? `<div class="phone-replies"><button type="button" class="phone-reply is-yes" data-sms="approve">${L.phoneYes}</button><button type="button" class="phone-reply" data-sms="reject">${L.phoneNo}</button></div>` : ''}`
+        : ''
+    }`;
+  box.hidden = false;
+  if (box.dataset.html === html) return;
+  box.dataset.html = html;
+  box.innerHTML = html;
+  box.querySelector('[data-phone-fold]').addEventListener('click', () => {
+    phone.open = !phone.open;
+    renderPhone();
+  });
+  box.querySelectorAll('[data-sms]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      box.querySelectorAll('[data-sms]').forEach((b) => (b.disabled = true));
+      const decision = button.dataset.sms;
+      try {
+        await api(`/api/approvals/${pending.id}`, { decision, note: L.phoneNote });
+        phone.answered = { approval: pending, decision, ok: true, at: Date.now() };
+      } catch (error) {
+        phone.answered = { approval: pending, decision, ok: false, error: L.decisionFailed(error.message), at: Date.now() };
+      }
+      renderPhone();
+      refresh();
+    }),
+  );
+}
+setInterval(renderPhone, 1500);

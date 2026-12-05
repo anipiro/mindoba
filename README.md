@@ -4,6 +4,10 @@
 
 GAIA National AI Hackathon 2026, "Agentic Payments and AI E-commerce". Directions covered: 01 Mandates & Human Control, 02 Agent Security, 03 Agent-ready Georgian Merchant, 04 Georgian Shopping Agent, and the refund part of 05.
 
+| Shopper home | Projector mode | Signed receipt |
+|---|---|---|
+| ![Shopper home in English](docs/screens/home-en.png) | ![The same page in dark projector mode](docs/screens/home-dark-en.png) | ![A signed receipt with a QR code](docs/screens/receipt-en.png) |
+
 ## The problem
 
 An AI agent can already find a product and fill a cart. It stops at payment, because nobody can answer three questions:
@@ -121,6 +125,34 @@ A second view in the top bar ("Savings & trust"). A pomegranate card adds up wha
 
 The agent's tool calls fold into one line ("Agent: 3 steps", with the last result). Under each search group a comparison board lists the offers the Guard let through, from every shop: price, delivery days, rating, with badges for the cheapest, the one bought, sponsored listings and quarantined ones (struck through). The header says how many offers from how many shops were compared and in how many seconds. Once an option is bought, the remaining option cards are dimmed.
 
+### One-minute tour for the jury
+
+**Watch a 1-minute tour** under the question runs the whole story on its own, with a caption for each step: it types a request, signs the mandate, compares two shops through the Guard, points at the fake listing the Guard quarantined, buys the cheapest clean option (no coupon, so the price matches the board), waits for the paid order and refunds it. It takes about 25 seconds with the guided backend and can be stopped at any point; everything it did stays in the journal.
+
+### Step tracker and options compared before you pick
+
+After a case is picked, four steps sit above the chat: Draft, Sign, Compare, Result. The current one is marked, and Result shows "waiting for you" while an approval is open. Each option card in guided mode carries its marks before you choose: Cheapest, Fastest, Best rated, or how much more it costs than the cheapest.
+
+### Signed receipt with a QR code
+
+Every order has **Receipt with QR**: one page per order at `/api/receipts/<shop>/<order>` (add `?lang=en`). It shows shop, items, total, status, rail, payment reference, refund and the mandate it was bought under, plus two Ed25519 signatures: the Guard's over the evidence (mandate, cart, payment) and the user's over the receipt itself. The QR code opens the Solana Devnet transaction on Explorer for the Solana rail, or the receipt itself for the card rail. `/json` downloads the signed receipt. A gift whose prices are hidden stays hidden here too.
+
+### Trust badges on shop cards
+
+Each shop card carries a badge from what the Guard and the shop recorded: "Listings clean", "N orders, M returned, no issues", or, in coral, "Guard caught N fake listings" while a listing from that shop sits in quarantine. A caught listing outranks a good history.
+
+### Projector mode
+
+**Dark** in the top bar switches the whole console to a dark theme for a projector, kept per browser. A link can set it too: `/?theme=dark&lang=en`.
+
+### Approve by text message (sandbox phone)
+
+When a purchase needs the user, a sandbox phone appears in the corner, on any page: the request arrives as a text message ("Your agent wants to pay 305.15 ₾ at <shop>, with the reason. Reply YES to approve or NO to refuse"). Tapping YES or NO sends the same signed decision as the approval slip, with the note "By SMS (sandbox phone)". It is labelled as simulated: no message leaves the page. The production path is an operator SMS gateway (a sponsor like Cellfie Mobile) that delivers the text and posts the reply to the same approval endpoint.
+
+### Student allowance
+
+A sixth case: a parent signs 150 ₾ for a month (30 days) for groceries and study supplies across three shops, with 25 ₾ per purchase allowed without asking. Anything bigger goes to the parent, which is where the text-message approval fits.
+
 ### Voice request
 
 A microphone button next to the question and in the chat composer, shown only where the browser offers speech recognition (Chrome, Edge, Android). It listens in Georgian (`ka-GE`) or English (`en-US`) following the interface language, shows the words as they come, and submits the sentence when the user stops speaking. The browser does the recognition; nothing new reaches the services.
@@ -163,6 +195,8 @@ Without `data/keys/solana-token.json` (or with `SOLANA_TOKEN=off`) the same rail
 Test funds only; the code refuses any RPC endpoint whose genesis hash is not Devnet's.
 
 *Custody, honestly.* The spending cap is non-custodial already: the tGEL stays in the user's wallet and the token program enforces the limit. Two things are still MVP shortcuts. The user's wallet key sits in the console backend (as the user's signing key does), where a real deployment would use a phone wallet. And the escrow is a wallet the Guard holds, not an on-chain program; the mainnet path is an escrow program whose funds sit in a PDA that releases only on a delivery confirmation or a refund instruction. One SPL delegation per token account means one active Solana mandate per wallet at a time: signing a new one replaces the cap.
+
+*USDG.* `SOLANA_SETTLE=usdg` settles in Paxos USDG (Global Dollar) on Devnet, mint `4F6PM96JJxngmHnZLBh9n58RH4aTVNWvDs2nuwrT5BP7` (override with `SOLANA_USDG_MINT`; rate `USDG_PER_GEL`, default 0.37). USDG is a Token-2022 asset, so the rail now takes the token program per asset: transfers, account addresses and the on-chain checks use Token-2022 for USDG, while coupon NFTs stay on the classic SPL program. It is paid from the Guard's wallet, without delegation. `npm run test:usdg` runs the Solana tests (quote, memo binding, replay refusal, escrow, refund, dispute bundle, receipt) with USDG on the test ledger: 5 of 5 pass. It has not run on Devnet itself, because the wallets hold no USDG and the faucet is not used here.
 
 *Other tokens.* Set `SOLANA_USDC_MINT` to a Devnet USDC mint (and optionally `USDC_PER_GEL`, default 0.37) to settle in that token from the Guard's own wallet, without delegation. That variant has not been run on chain; the tGEL path has.
 
@@ -311,6 +345,10 @@ All five were run live on the CLI backend on 4 December, on the card rail. In th
 11. **Price watch.** Write "wireless headphones when the price drops under 100 GEL"; "Buy when the price drops" is ticked. Press "Sign and watch", then **Drop the price (sandbox)** on the watch. It shows "Bought" and "See the result" opens the run.
 12. **Proof.** Open "Savings & trust": the savings card, the four problem cards, the chain badge and the Solana transactions.
 13. **Voice.** In Chrome, press the microphone and say the request in Georgian.
+14. **Tour.** On the home, press "Watch a 1-minute tour" and let it run to the refund.
+15. **Text approval.** Pick "Spend more than allowed", sign, ask for a monitor and buy one above 300 ₾; answer YES on the sandbox phone.
+16. **Receipt.** On any order, open "Receipt with QR" and scan the code.
+17. **Projector.** Press "Dark" in the top bar, or open `/?theme=dark&lang=en`.
 
 What ran live on 5 December 2026, rail by rail:
 
@@ -343,7 +381,8 @@ What ran live on 5 December 2026, rail by rail:
 | Signatures, mandate policy, firewall, audit chain, human approval | **Real** code, exercised by the tests. |
 | AP2 | **Imitation.** Same three-mandate model, simplified format. |
 | Acquirer (card rail) | **Simulated.** A local emulator of the TBC Checkout (TPay) API as documented at developers.tbcbank.ge: access token, create payment with `saveCard`, `payments/execution`, status, cancel, delete `recId`, id-only callback, documented statuses and result codes. TBC documents no separate sandbox host for TPay: testing there means a registered merchant on the production host with real cards, which the hackathon rules exclude. No real money, cards or production keys. The `agentMandate` field and the hosted-page auto-approval are ours. |
-| Solana rail | **Real Devnet.** Real transactions on Solana Devnet, verifiable on Explorer. tGEL is our own test SPL token on Devnet (1 tGEL = 1 GEL, no value); the spending cap is a real SPL delegation enforced by the token program. The user's wallet key is held by the console backend, standing in for a phone wallet. The escrow is a wallet held by the Guard, not an on-chain program. The USDC variant is built but unverified on chain. |
+| Solana rail | **Real Devnet.** Real transactions on Solana Devnet, verifiable on Explorer. tGEL is our own test SPL token on Devnet (1 tGEL = 1 GEL, no value); the spending cap is a real SPL delegation enforced by the token program. The user's wallet key is held by the console backend, standing in for a phone wallet. The escrow is a wallet held by the Guard, not an on-chain program. The USDC and USDG variants are built; USDG passes the tests on the test ledger, neither has run on chain. |
+| Text-message approval | **Simulated.** A phone drawn in the page; the decision it sends is the real signed approval. |
 | Shops and catalogues | **Simulated.** Three fictional shops with hand-written catalogues (two tech, one grocery). Product names are real models and brands; prices and stock are invented. |
 | Defect photos | **Real vision, sample inputs.** The agent really inspects the image it is sent. The two built-in samples are drawings that stand in for photos; an uploaded photo goes through the same path. |
 | Delivery tracking | **Simulated.** A button in the console sets the courier status. |
@@ -394,6 +433,24 @@ What ran live on 5 December 2026, rail by rail:
 | A favourite shop the mandate does not allow | Left out of what the user signs; the Guard refuses a mandate whose `preferred_merchants` are not all allowed. |
 | Scheduled run with nobody watching | Its own signed mandate, so the limits hold; anything over the limit waits for the user's approval as usual. |
 
+## Business model
+
+**One sentence:** shops pay a small fee on each checkout the agent completes, and Mindoba reaches them through the acquirers they already use.
+
+- **Who pays:** the shop, per completed agent checkout (for example 0.5 to 1% of the order). It is paid only on a sale, like a card fee, and only when an agent brought it. The shopper pays nothing.
+- **Why a shop pays:** agent traffic that arrives with a signed, bank-checkable authorization, fewer chargebacks (every payment has a mandate and a hash-chained journal behind it), and a refund flow that settles disputes with a signed file instead of a call centre.
+- **How it reaches shops:** through the acquirer. A Georgian acquirer can offer "agent-ready checkout" to the merchants it already serves, with the Guard as the piece it hosts or licenses. Mindoba does not need to sign shops one by one.
+- **How a shop joins:** one catalog file (see "Add a shop with one file" below), then the shop is reachable by any user's agent, behind the Guard.
+- **Later:** a paid tier for shops (placement in the agent's results stays labelled and ranked on merit, so it is analytics and campaigns, never a bought ranking), and a licence for banks that want the Guard on their own infrastructure.
+
+## Add a shop with one file
+
+A shop joins with one JSON file in `shops/<id>.json`: name, city, delivery, return terms and products. `npm run shop:check -- shops/<id>.json` validates every field and runs the Guard's content firewall over every title and description, so a listing that would be quarantined is caught before it goes live. On the next start the shop gets its own MCP server behind the Guard, a signing key, a sandbox bank client and a port after the built-in shops; it shows in the console and the agent can buy from it under any mandate that allows it. The template is `shops/example-shop.json.example`, the steps are in `shops/README.md`, and `test/shop.test.mjs` joins a fourth shop this way and buys through the Guard.
+
+## Reset demo
+
+The public link has no access code, so anyone who opens it can switch the demo controls. In the Guard view a **Reset demo** button (after a confirmation) restores every shop's listings and prices, sets the sandbox bank back to approving, and cancels open price watches and scheduled tasks. Orders, perks and the journal are left as they are: the journal is append-only by design. `POST /api/demo/reset` on the console does the same.
+
 ## Scaling
 
 - The Guard is the only stateful control point. Moving its maps to Postgres and the spend ledger to a transaction with row locks makes it horizontally scalable; the MCP endpoints are already stateless per request.
@@ -406,7 +463,6 @@ What ran live on 5 December 2026, rail by rail:
 - Calls to TBC's real host. The emulator matches the documented TPay API, but no request leaves the machine.
 - An on-chain escrow program. The escrow is a wallet the Guard controls, so the user and the shop both trust the Guard to release or refund. A PDA-based program would remove that trust.
 - An issued stablecoin. Settlement runs in tGEL, our own Devnet test token; the USDC variant exists behind `SOLANA_USDC_MINT` and has not been run on chain.
-- An on-chain escrow program. The escrow is a Guard-held wallet; the spending cap, by contrast, is enforced on chain.
 - Partial refunds on the Solana rail (the card rail supports them).
 - Restoring a coupon after a refund: its NFT is burned at payment, so a refunded order does not bring the coupon back. Points and gift card amounts do come back.
 - A check that an uploaded photo is genuine. The agent judges what it sees; it cannot tell a real photo from a staged one.

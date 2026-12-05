@@ -139,7 +139,8 @@ export async function start() {
       const option = req.body.option;
       if (!option?.sku || !option?.merchant_id) throw new HttpError(400, 'option_required', 'option with sku and merchant_id is required');
       emit(current, { type: 'user_text', text: lang === 'ka' ? `ვიყიდი: ${option.title}` : `Buy: ${option.title_en || option.title}` });
-      job = () => guideBuy({ mandateId: current.mandateId, option, qty: req.body.qty, emit: out, lang });
+      // perks: false (the judge tour) buys without a coupon, so a rehearsal never uses up the user's perks.
+      job = () => guideBuy({ mandateId: current.mandateId, option, qty: req.body.qty, emit: out, lang, usePerks: req.body.perks !== false });
     } else if (action === 'refund') {
       if (!req.body.order_id || !req.body.merchant_id) throw new HttpError(400, 'order_required', 'order_id and merchant_id are required');
       emit(current, { type: 'user_text', text: lang === 'ka' ? `დაბრუნება: ${req.body.order_id}` : `Return: ${req.body.order_id}` });

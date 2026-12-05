@@ -6,8 +6,9 @@
   <title>მინდობა</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Georgian:wght@400;500;600;700&family=Noto+Sans:wght@400;500;600;700&family=Noto+Serif+Georgian:wght@500;700&family=Noto+Serif:wght@500;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&family=Noto+Sans+Georgian:wght@400;500;600;700&family=Noto+Sans:wght@400;500;600;700&family=Noto+Serif+Georgian:wght@500;700&family=Noto+Serif:wght@500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
+  <script>try { const t = new URLSearchParams(location.search).get('theme') || localStorage.getItem('mindoba-theme'); if (t === 'dark') document.documentElement.dataset.theme = 'dark'; } catch {}</script>
 </head>
 <body>
   <header class="topbar">
@@ -23,7 +24,13 @@
     <div class="topbar-side">
       <span class="mode-note" id="model-note" hidden></span>
       <button type="button" class="wallet-chip" id="wallet-open" aria-haspopup="dialog"></button>
+      <button type="button" class="btn btn-quiet btn-small reset-demo" id="reset-demo" hidden></button>
       <label class="guard-toggle"><input type="checkbox" id="guard-toggle" role="switch"><span id="guard-toggle-label"></span></label>
+      <button type="button" class="theme-toggle" id="theme-toggle" aria-pressed="false">
+        <svg class="theme-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+        <svg class="theme-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <span id="theme-toggle-label"></span>
+      </button>
       <div class="lang-switch" role="group" id="lang-switch">
         <button type="button" data-lang="ka" aria-pressed="true">KA</button>
         <button type="button" data-lang="en" aria-pressed="false">EN</button>
@@ -44,13 +51,15 @@
           <button class="btn btn-hero" type="submit" id="ask-go"></button>
         </form>
         <p class="voice-live" id="voice-live" aria-live="polite" hidden></p>
-        <div class="ask-chips" id="ask-chips"></div>
         <p class="ask-status" id="ask-status"></p>
+        <p class="live-line" id="live-line" hidden></p>
+        <p class="tour-open-line"><button type="button" class="tour-open" id="tour-open"><span class="tour-play" aria-hidden="true"></span><span id="tour-open-label"></span></button></p>
       </div>
     </section>
     <div class="home-body">
     <section id="approval-banner" aria-live="assertive"></section>
     <section id="draft" aria-live="polite"></section>
+    <section class="cases" id="cases" aria-label="Ready cases"></section>
     <section class="problems" id="problems" aria-labelledby="problems-title"></section>
     <section class="strip" id="offers" aria-labelledby="offers-title"></section>
     <section class="strip" id="shops" aria-labelledby="shops-title"></section>
@@ -70,6 +79,7 @@
         <h2 id="talk-heading" class="column-title"></h2>
         <span class="agent-status" id="agent-status"></span>
       </div>
+      <ol class="tracker" id="tracker"></ol>
       <div class="talk" id="talk" aria-live="polite"></div>
       <div id="approval"></div>
       <form class="composer" id="composer">
@@ -114,6 +124,9 @@
     </div>
     <article class="document" id="terms-form"></article>
   </dialog>
+
+  <!-- Sandbox phone: an approval request as a text message. Simulated: no message leaves this page. -->
+  <aside class="phone" id="phone" hidden aria-live="polite"></aside>
 
   <script type="module" src="/app.js"></script>
 </body>

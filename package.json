@@ -9,15 +9,18 @@
   },
   "scripts": {
     "start": "node scripts/start.mjs",
-    "test": "node --test --test-concurrency=1 test/unit.test.mjs test/e2e.test.mjs test/token.test.mjs test/perks.test.mjs test/home.test.mjs",
+    "test": "node --test --test-concurrency=1 test/unit.test.mjs test/e2e.test.mjs test/token.test.mjs test/perks.test.mjs test/home.test.mjs test/shop.test.mjs",
     "redteam": "node scripts/redteam.mjs",
+    "test:usdg": "node --test --test-name-pattern=\"Solana|dispute bundle\" test/usdg.test.mjs",
     "solana:setup": "node scripts/solana-setup.mjs",
-    "solana:check": "node scripts/solana-check.mjs"
+    "solana:check": "node scripts/solana-check.mjs",
+    "shop:check": "node scripts/check-shop.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.16.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@solana/web3.js": "^1.99.0",
+    "qrcode": "^1.5.4",
     "zod": "^4.6.7"
   }
 }

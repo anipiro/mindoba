@@ -171,7 +171,7 @@ function bestCoupon(coupons, merchantId, subtotal) {
 }
 
 /** Buys one product the user picked: coupon if one fits, Guard authorization, payment. */
-export async function guideBuy({ mandateId, option, qty = 1, emit, lang = 'ka' }) {
+export async function guideBuy({ mandateId, option, qty = 1, emit, lang = 'ka', usePerks = true }) {
   const t = T[lang];
   const toolbox = await connectTools(mandateId);
   const call = caller(toolbox, emit);
@@ -188,7 +188,7 @@ export async function guideBuy({ mandateId, option, qty = 1, emit, lang = 'ka' }
     }
     const items = [{ sku: option.sku, qty: Math.max(1, Math.min(Number(qty) || 1, mandate.max_quantity || 1)) }];
     const recipient = mandate.gift ? { recipient: mandate.gift } : {};
-    const { data: perks } = await call('list_perks');
+    const perks = usePerks ? (await call('list_perks')).data : { coupons: [] };
     const coupon = option.category === 'gift_cards' ? null : bestCoupon(perks.coupons || [], shop, option.price * items[0].qty);
 
     let cart = await call(`${shop}__create_checkout`, { items, ...recipient, ...(coupon ? { coupon_id: coupon.coupon_id } : {}) });
