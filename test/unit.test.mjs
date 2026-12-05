@@ -277,3 +277,65 @@ test('firewall: a signed cart with real perks passes untouched (codes and coupon
   assert.equal(incidents.length, 0);
   assert.deepEqual(clean, signedCart);
 });
+
+// ---- Drafting a mandate from one sentence (the shopper home) ----
+import { draftMandate, amountIn, scheduleIn } from '../shared/draft.mjs';
+
+const SHOPS = [
+  { id: 'eleqtroni', categories: ['audio', 'peripherals', 'monitors', 'accessories', 'home', 'gift_cards'] },
+  { id: 'iafi-teqnika', categories: ['audio', 'peripherals', 'monitors', 'accessories', 'home'] },
+  { id: 'sakhli-market', categories: ['groceries'] },
+];
+
+test('draft: amounts in Georgian and English', () => {
+  assert.equal(amountIn('ყურსასმენი 160 ლარამდე'), 160);
+  assert.equal(amountIn('headphones under 200 GEL'), 200);
+  assert.equal(amountIn('a monitor, 450 ₾'), 450);
+  assert.equal(amountIn('something nice'), null);
+});
+
+test('draft: headphones go to the tech shops, groceries to the market, favourites first', () => {
+  const tech = draftMandate('უსადენო ყურსასმენი 160 ლარამდე', { shops: SHOPS, favorites: ['iafi-teqnika', 'sakhli-market'] });
+  assert.deepEqual(tech.allowed_categories, ['audio']);
+  assert.deepEqual(tech.allowed_merchants, ['eleqtroni', 'iafi-teqnika']);
+  assert.deepEqual(tech.preferred_merchants, ['iafi-teqnika'], 'a favourite outside the mandate is left out');
+  assert.equal(tech.budget_total, 160);
+  assert.equal(tech.auto_approve_limit, 160);
+  const food = draftMandate('spaghetti dinner for 4', { shops: SHOPS });
+  assert.deepEqual(food.allowed_merchants, ['sakhli-market']);
+  assert.ok(food.max_quantity >= 12);
+  assert.ok(food.notes.includes('budget_guessed'));
+});
+
+test('draft: "a bit more" leaves room above the limit; gifts and gift cards are told apart', () => {
+  const more = draftMandate('noise cancelling headphones, 300 GEL, a bit more if it is worth it', { shops: SHOPS });
+  assert.equal(more.auto_approve_limit, 300);
+  assert.ok(more.budget_total > 300);
+  const gift = draftMandate('Gift for Nino: wireless headphones under 200 GEL', { shops: SHOPS });
+  assert.equal(gift.gift_needed, true);
+  const card = draftMandate('Buy a 100 GEL gift card for Nino', { shops: SHOPS });
+  assert.deepEqual(card.allowed_categories, ['gift_cards']);
+  assert.equal(card.gift_needed, false, 'a gift card is not a delivery to a recipient');
+  assert.equal(card.allowed_merchants.length, 1);
+});
+
+test('draft: schedules from the sentence', () => {
+  const saturday = new Date('2026-12-05T12:00:00');
+  const friday = scheduleIn('every Friday at 10:00', saturday);
+  assert.equal(friday.repeat, 'weekly');
+  assert.equal(new Date(friday.run_at).getDay(), 5);
+  assert.ok(Date.parse(friday.run_at) > saturday.getTime());
+  assert.equal(scheduleIn('ხვალ 9:30', saturday).repeat, 'once');
+  assert.equal(scheduleIn('just headphones', saturday), null);
+  const solana = draftMandate('headphones on solana, 150 GEL', { shops: SHOPS });
+  assert.equal(solana.payment_rail, 'solana-devnet');
+});
+
+test('policy: preferred shops must be inside the allowed shops', () => {
+  const base = { type: 'IntentMandate', id: 'm1', user_id: 'u', agent_id: 'a', intent: 'headphones', currency: 'GEL', budget_total: 100, auto_approve_limit: 50, max_quantity: 1, max_authorizations: 6, allowed_categories: ['audio'], allowed_merchants: ['eleqtroni'], payment_rail: 'tbc-card', created_at: future(0), valid_until: future(2) };
+  assert.deepEqual(validateMandate(base), []);
+  assert.deepEqual(validateMandate({ ...base, preferred_merchants: ['eleqtroni'] }), []);
+  assert.equal(validateMandate({ ...base, preferred_merchants: ['sakhli-market'] }).length, 1);
+  assert.deepEqual(validateMandate({ ...base, scheduled: { schedule_id: 'sch_1', run_at: future(1) } }), []);
+  assert.equal(validateMandate({ ...base, scheduled: { schedule_id: 'sch_1', run_at: 'soon' } }).length, 1);
+});

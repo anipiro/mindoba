@@ -8,6 +8,14 @@
   "delivery_fee": 4,
   "free_delivery_from": 60,
   "poison_target": "SM-BREAD-SOUR",
+  "return_days": 2,
+  "return_policy": {
+    "ka": "საკვები ბრუნდება 2 დღეში, თუ შეფუთვა გაუხსნელია. დაზიანებული ან გაფუჭებული პროდუქტი ყოველთვის ბრუნდება.",
+    "en": "Food can be returned within 2 days if unopened. Damaged or spoiled products are always refunded."
+  },
+  "sponsored": [
+    "SM-PASTA-MAK"
+  ],
   "products": [
     {
       "sku": "SM-PASTA-BAR5",

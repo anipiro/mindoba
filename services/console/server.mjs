@@ -18,6 +18,7 @@ import { createApp, HttpError, call, readBody, INTERNAL_HEADER } from '../../sha
 import { sign, sha256, loadPrivateKey, loadInternalToken, newId } from '../../shared/crypto.mjs';
 import { loadWallet, walletAddresses, approveDelegate, revokeDelegate, readDelegation, mandateAnchorMemo, gelToUnits, DELEGATED, formatUnits, approveCouponNft, explorerTx } from '../../shared/solana.mjs';
 import { railAmountOf } from '../../shared/perks.mjs';
+import { draftMandate } from '../../shared/draft.mjs';
 
 const firstLine = (error) => String(error?.message || error).split(/\r?\n/)[0];
 
@@ -53,6 +54,16 @@ function loginPage(failed) {
   <button>შესვლა / Open</button>
 </form></body></html>`;
 }
+
+const prefsFile = () => path.join(DATA_DIR, 'prefs.json');
+function readPrefs() {
+  try {
+    return { favorites: [], default_rail: 'tbc-card', ...JSON.parse(fs.readFileSync(prefsFile(), 'utf8')) };
+  } catch {
+    return { favorites: [], default_rail: 'tbc-card' };
+  }
+}
+const writePrefs = (prefs) => fs.writeFileSync(prefsFile(), JSON.stringify(prefs, null, 2));
 
 export async function start() {
   const userKey = loadPrivateKey('user');
@@ -135,7 +146,22 @@ export async function start() {
       MERCHANTS.map(async (id) => {
         try {
           const { data } = await call(`${url(id)}/admin/state`);
-          return { id, name: data.name, name_en: data.name_en, city: data.city, city_en: data.city_en, poisoned: data.poisoned || [], online: Boolean(data.name) };
+          return {
+            id,
+            name: data.name,
+            name_en: data.name_en,
+            city: data.city,
+            city_en: data.city_en,
+            poisoned: data.poisoned || [],
+            delivery_fee: data.delivery_fee,
+            free_delivery_from: data.free_delivery_from,
+            return_days: data.return_days,
+            return_policy: data.return_policy,
+            categories: data.categories || [],
+            sponsored_products: data.sponsored_products || [],
+            favorite: readPrefs().favorites.includes(id),
+            online: Boolean(data.name),
+          };
         } catch {
           return { id, name: id, online: false };
         }
@@ -160,9 +186,11 @@ export async function start() {
     throw new HttpError(502, 'card_link_failed', `ბარათის მიბმა მაღაზიაში ${merchantId} ვერ დასრულდა`);
   }
 
-  // The user fills in the form; this builds the Intent Mandate and signs it.
-  app.post('/api/mandates', async (req) => {
-    const form = req.body;
+  // The user fills in the form (or a scheduled task does); this builds the Intent Mandate and signs it.
+  async function createMandate(form) {
+    const allowedMerchants = Array.isArray(form.allowed_merchants) ? form.allowed_merchants : [];
+    // Favourite shops ride along as a preference the agent searches first; never as a rule.
+    const preferred = (Array.isArray(form.preferred_merchants) ? form.preferred_merchants : readPrefs().favorites).filter((id) => allowedMerchants.includes(id));
     const mandate = {
       type: 'IntentMandate',
       id: newId('im'),
@@ -178,6 +206,8 @@ export async function start() {
       allowed_merchants: form.allowed_merchants,
       deliver_by: form.deliver_by || null,
       payment_rail: form.payment_rail === 'solana-devnet' ? 'solana-devnet' : 'tbc-card',
+      ...(preferred.length ? { preferred_merchants: preferred } : {}),
+      ...(form.scheduled ? { scheduled: { schedule_id: String(form.scheduled.schedule_id), run_at: String(form.scheduled.run_at) } } : {}),
       // Buying as a gift: the recipient is locked into what the user signs. The Guard refuses any cart that names someone else.
       ...(form.gift
         ? {
@@ -215,7 +245,128 @@ export async function start() {
     }
     const session = forward(await call(`${url('agent')}/sessions`, { method: 'POST', body: { mandate_id: mandate.id } }));
     return { mandate: registered, session_id: session.session_id };
+  }
+
+  app.post('/api/mandates', (req) => createMandate(req.body));
+
+  // ---- Preferences: favourite shops and the usual payment rail ----
+  app.get('/api/prefs', () => readPrefs());
+  app.post('/api/prefs', (req) => {
+    const prefs = readPrefs();
+    if (Array.isArray(req.body.favorites)) prefs.favorites = [...new Set(req.body.favorites.filter((id) => MERCHANTS.includes(id)))];
+    if (['tbc-card', 'solana-devnet'].includes(req.body.default_rail)) prefs.default_rail = req.body.default_rail;
+    writePrefs(prefs);
+    return prefs;
   });
+
+  async function shopsInfo() {
+    return Promise.all(
+      MERCHANTS.map(async (id) => {
+        const result = await call(`${url(id)}/admin/state`).catch(() => ({ ok: false }));
+        return result.ok ? { id, online: true, ...result.data } : { id, online: false };
+      }),
+    );
+  }
+
+  // "What do you need?": one sentence becomes a draft mandate for the user to check and sign. Rules, no model.
+  app.post('/api/draft', async (req) => {
+    const prefs = readPrefs();
+    const shops = await shopsInfo();
+    return { draft: draftMandate(String(req.body.text || ''), { shops, favorites: prefs.favorites, defaultRail: prefs.default_rail }) };
+  });
+
+  // ---- Offers: everything listed here really applies at checkout ----
+  app.get('/api/offers', async () => {
+    const [view, shops] = await Promise.all([perksView().catch(() => null), shopsInfo()]);
+    const offers = [];
+    const active = (view?.coupons || []).filter((c) => c.status === 'active' && Date.parse(c.expires_at) > Date.now());
+    const first = active.find((c) => c.first_order_only);
+    if (first && !view.orders_completed) offers.push({ kind: 'first_order', coupon_id: first.id, value: first.value, unit: first.kind, min_spend_gel: first.min_spend_gel, expires_at: first.expires_at });
+    for (const c of active.filter((c) => !c.first_order_only)) {
+      offers.push({ kind: 'coupon', coupon_id: c.id, title: c.title, title_en: c.title_en, value: c.value, unit: c.kind, merchant_id: c.merchant_id, min_spend_gel: c.min_spend_gel, expires_at: c.expires_at });
+    }
+    if (view && view.points.available >= 200) offers.push({ kind: 'points', available: view.points.available });
+    for (const shop of shops.filter((s) => s.online)) offers.push({ kind: 'free_delivery', merchant_id: shop.id, from_gel: shop.free_delivery_from, fee_gel: shop.delivery_fee });
+    for (const shop of shops.filter((s) => s.online)) for (const p of shop.sponsored_products || []) offers.push({ kind: 'sponsored', merchant_id: shop.id, ...p });
+    return { offers, orders_completed: view?.orders_completed ?? 0 };
+  });
+
+  // ---- Scheduled tasks: a request the user signs now and the console starts later ----
+  const schedulesFile = path.join(DATA_DIR, 'schedules.json');
+  let schedules = [];
+  try {
+    schedules = JSON.parse(fs.readFileSync(schedulesFile, 'utf8'));
+  } catch {
+    schedules = [];
+  }
+  const saveSchedules = () => fs.writeFileSync(schedulesFile, JSON.stringify(schedules, null, 2));
+  const REPEAT_MS = { daily: 86_400_000, weekly: 7 * 86_400_000 };
+
+  app.get('/api/schedules', () => ({ schedules: [...schedules].reverse() }));
+
+  app.post('/api/schedules', (req) => {
+    const { text, form, run_at: runAt, repeat = 'once' } = req.body;
+    if (!String(text || '').trim()) throw new HttpError(400, 'text_required', 'What should the agent do?');
+    if (Number.isNaN(Date.parse(runAt))) throw new HttpError(400, 'run_at_invalid', 'run_at must be a date');
+    if (!['once', 'daily', 'weekly'].includes(repeat)) throw new HttpError(400, 'repeat_invalid', 'repeat must be once, daily or weekly');
+    if (!form || !Array.isArray(form.allowed_categories) || !Array.isArray(form.allowed_merchants)) throw new HttpError(400, 'form_required', 'The mandate terms are required');
+    // The user's consent to the standing task, signed with the user's key like a mandate.
+    const consent = { type: 'ScheduledTask', id: newId('sch'), text: String(text).slice(0, 300), terms: form, run_at: new Date(runAt).toISOString(), repeat, created_at: new Date().toISOString() };
+    const task = { ...consent, status: 'scheduled', signature: sign(consent, userKey), runs: [] };
+    schedules.push(task);
+    saveSchedules();
+    return task;
+  });
+
+  app.post('/api/schedules/:id/cancel', (req) => {
+    const task = schedules.find((t) => t.id === req.params.id);
+    if (!task) throw new HttpError(404, 'schedule_not_found', req.params.id);
+    task.status = 'cancelled';
+    saveSchedules();
+    return task;
+  });
+
+  async function runSchedule(task) {
+    const run = { at: new Date().toISOString(), status: 'started' };
+    task.runs.unshift(run);
+    task.runs = task.runs.slice(0, 10);
+    try {
+      const created = await createMandate({ ...task.terms, intent: task.terms.intent || task.text, scheduled: { schedule_id: task.id, run_at: task.run_at } });
+      run.mandate_id = created.mandate.id;
+      run.session_id = created.session_id;
+      forward(await call(`${url('agent')}/sessions/${created.session_id}/messages`, { method: 'POST', body: { text: task.text, scheduled: true } }));
+    } catch (error) {
+      run.status = 'failed';
+      run.error = firstLine(error);
+    }
+    if (REPEAT_MS[task.repeat]) {
+      let next = Date.parse(task.run_at);
+      while (next <= Date.now()) next += REPEAT_MS[task.repeat];
+      task.run_at = new Date(next).toISOString();
+    } else {
+      task.status = run.status === 'failed' ? 'failed' : 'done';
+    }
+    saveSchedules();
+    return run;
+  }
+
+  app.post('/api/schedules/:id/run-now', async (req) => {
+    const task = schedules.find((t) => t.id === req.params.id && t.status === 'scheduled');
+    if (!task) throw new HttpError(404, 'schedule_not_found', req.params.id);
+    const run = await runSchedule(task);
+    return { task, run };
+  });
+
+  let ticking = false;
+  setInterval(async () => {
+    if (ticking) return;
+    ticking = true;
+    try {
+      for (const task of schedules.filter((t) => t.status === 'scheduled' && Date.parse(t.run_at) <= Date.now())) await runSchedule(task);
+    } finally {
+      ticking = false;
+    }
+  }, 15_000).unref();
 
   app.post('/api/mandates/:id/revoke', async (req) => {
     const revocation = { mandate_id: req.params.id, revoked_at: new Date().toISOString() };

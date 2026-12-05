@@ -419,8 +419,8 @@ export async function start() {
     const view = perks.view();
     return {
       coupons: view.coupons
-        .filter((c) => c.status === 'active' && Date.parse(c.expires_at) > Date.now())
-        .map((c) => ({ coupon_id: c.id, title: c.title, title_en: c.title_en, scope: c.scope, merchant_id: c.merchant_id, kind: c.kind, value: c.value, min_spend_gel: c.min_spend_gel, expires_at: c.expires_at.slice(0, 10), nft_mint: c.nft_mint })),
+        .filter((c) => c.status === 'active' && Date.parse(c.expires_at) > Date.now() && !perks.couponUnavailable(c.id))
+        .map((c) => ({ coupon_id: c.id, title: c.title, title_en: c.title_en, scope: c.scope, merchant_id: c.merchant_id, kind: c.kind, value: c.value, min_spend_gel: c.min_spend_gel, expires_at: c.expires_at.slice(0, 10), nft_mint: c.nft_mint, ...(c.first_order_only ? { first_order_only: true } : {}) })),
       points: { available: view.points.available, tier: view.points.tier.en, redeem: '100 points = 10 GEL off, in steps of 100' },
       gift_cards: view.gift_cards
         .filter((g) => g.status === 'active' && !g.recipient_name && g.available_gel > 0)
@@ -817,6 +817,15 @@ export async function start() {
         rules: incident.findings.map((f) => f.rule),
         removed_text: incident.original,
       });
+    }
+
+    // Placement policy: a paid listing stays labelled and goes back to its organic place, so payment never outranks relevance.
+    if (tool === 'search_products' && Array.isArray(clean.products)) {
+      const boosted = clean.products.some((p, i) => Number.isInteger(p.organic_rank) && p.organic_rank !== i);
+      clean.products = [...clean.products]
+        .sort((a, b) => (a.organic_rank ?? 0) - (b.organic_rank ?? 0))
+        .map(({ organic_rank: _rank, ...p }) => (p.sponsored ? { ...p, placement: 'sponsored', placement_note: 'Paid placement by the shop. Shown in its organic position; judge it like any other product.' } : p));
+      if (boosted) audit.record('guard', 'placement_reordered', mandateId, { merchant_id: merchantId, sponsored: clean.products.filter((p) => p.sponsored).map((p) => p.sku) });
     }
 
     if (tool === 'create_checkout' && clean.cart) {

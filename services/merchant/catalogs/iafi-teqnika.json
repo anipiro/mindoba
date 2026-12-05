@@ -6,6 +6,14 @@
   "city_en": "Kutaisi",
   "delivery_fee": 8,
   "free_delivery_from": 300,
+  "return_days": 14,
+  "return_policy": {
+    "ka": "14 დღე დასაბრუნებლად, ქარხნული შეფუთვით. დაზიანებული ან დაკარგული ამანათი ყოველთვის ბრუნდება.",
+    "en": "14 days to return in the original packaging. A damaged or lost parcel is always refunded."
+  },
+  "sponsored": [
+    "IT-PROMAX-ANC"
+  ],
   "products": [
     {
       "sku": "IT-JBL-T520",

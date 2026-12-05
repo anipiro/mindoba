@@ -39,7 +39,19 @@ const state = {
   perks: null, // the Guard's perks ledger: coupons, points, gift cards
   minting: false,
   perksError: '',
+  draft: null, // the mandate drafted from the user's sentence, before signing
+  draftText: '', // that sentence, sent to the agent once the draft is signed
+  draftNote: '', // a message under the ask box: an error, or a scheduled task confirmed
+  offers: [],
+  prefs: { favorites: [], default_rail: 'tbc-card' },
+  schedules: [],
+  guardView: false,
 };
+try {
+  state.guardView = localStorage.getItem('mindoba-guard') === 'on';
+} catch {
+  // the switch starts off
+}
 
 /** Mandate terms of the ready scenarios. Texts are in i18n.js. */
 const PRESETS = {
@@ -75,17 +87,48 @@ function renderChrome() {
   $('#message-label').textContent = L.messageLabel;
   $('#send').textContent = L.send;
   $('#message').placeholder = state.sessionId ? L.placeholderReady : L.placeholderLocked;
+  $('#message').placeholder = !state.sessionId ? L.placeholderLocked : guided() ? L.placeholderGuided : L.placeholderReady;
   $('#tab-audit').textContent = L.tabAudit;
   $('#tab-money').textContent = L.tabMoney;
   $('#tab-lab').textContent = L.tabLab;
-  $('#tab-perks').textContent = L.tabPerks;
   $('#ledger').setAttribute('aria-label', L.ledgerLabel);
   $('#lang-switch').setAttribute('aria-label', L.langLabel);
   document.querySelectorAll('#lang-switch button').forEach((button) => button.setAttribute('aria-pressed', button.dataset.lang === lang));
-  // The header stays clean; a note appears only when the agent cannot run at all.
+  $('#ask-title').textContent = L.askTitle;
+  $('#ask-label').textContent = L.askTitle;
+  $('#ask-text').placeholder = L.askPlaceholder;
+  $('#ask-go').textContent = L.askGo;
+  $('#guard-toggle-label').textContent = L.guardView;
+  $('#guard-toggle').checked = state.guardView;
+  $('#wallet-title').textContent = L.walletTitle;
+  $('#wallet-close').textContent = L.close;
+  $('#terms-close').textContent = L.close;
+  $('#home-link').setAttribute('aria-label', L.newRequest);
+  document.body.classList.toggle('guard-on', state.guardView);
+  $('#ledger').hidden = !state.guardView;
+  // The header stays clean: one note when the agent cannot use the model and works in guided mode.
   const note = $('#model-note');
-  note.hidden = state.health === null || Boolean(state.health?.ready);
-  note.textContent = L.modelMissing;
+  note.hidden = state.health === null || !guided();
+  note.textContent = L.modeGuided;
+  note.title = state.health?.degraded?.reason || '';
+  renderWalletChip();
+}
+
+/** Plan B: without the model, the guide searches and the user picks with buttons. */
+function guided() {
+  const h = state.health;
+  if (!h) return false;
+  if (h.backend === 'guide' || !h.ready) return true;
+  // After a model failure, try the model again once 15 minutes have passed.
+  return Boolean(h.degraded) && Date.now() - Date.parse(h.degraded.since) < 15 * 60_000;
+}
+
+function renderWalletChip() {
+  const p = state.perks;
+  const chip = $('#wallet-open');
+  const coupons = p ? p.coupons.filter((c) => c.status === 'active').length : 0;
+  chip.innerHTML = `<span class="wallet-icon" aria-hidden="true"></span><span>${p ? esc(L.walletChip(p.points.available, coupons)) : esc(L.walletTitle)}</span>`;
+  chip.setAttribute('aria-label', L.walletTitle);
 }
 
 function renderStatus() {
@@ -106,9 +149,10 @@ function setLanguage(next) {
   } catch {
     // not saved, the choice still holds for this visit
   }
+  const asked = $('#ask-text').value;
   renderChrome();
   if (state.mandate) renderMandate();
-  else renderMandateForm('', typed);
+  if ($('#terms').open) renderMandateForm('', typed);
   $('#approval').dataset.id = '';
   renderApproval();
   renderAudit();
@@ -116,6 +160,9 @@ function setLanguage(next) {
   renderPerks();
   renderLab();
   renderTalk();
+  renderHome();
+  renderOrders();
+  $('#ask-text').value = asked;
 }
 
 // ---------- Mandate document ----------
@@ -186,15 +233,9 @@ function renderMandateForm(error = '', typed = null) {
   const rail = (id, title, hint) => `<label class="rail"><input type="radio" name="payment_rail" value="${id}" ${v.payment_rail === id ? 'checked' : ''}>
       <span class="rail-title">${title}</span><span class="rail-hint">${hint}</span></label>`;
 
-  $('#mandate').innerHTML = `
+  $('#terms-form').innerHTML = `
     <h2 id="mandate-heading">${L.mandate}</h2>
     <p class="doc-id">${L.mandateHint}</p>
-    <div class="presets" role="group" aria-label="${L.presetsTitle}">
-      <p class="presets-title"><b>${L.presetsTitle}.</b> ${L.presetsHint}</p>
-      ${Object.entries(L.presets)
-        .map(([id, p]) => `<button type="button" class="preset" data-preset="${id}"><span class="preset-label">${esc(p.label)}</span><span class="preset-tag">${esc(p.tag)}</span></button>`)
-        .join('')}
-    </div>
     <form id="mandate-form" class="doc-text">
       <p>${fill(L.formIntent, { intent: `<input type="text" name="intent" value="${esc(v.intent)}" required aria-label="${L.aria.intent}">` })}</p>
       <p>${fill(L.formBudget, {
@@ -249,28 +290,35 @@ function renderMandateForm(error = '', typed = null) {
     state.presetId = null;
     state.pendingPrompt = null;
   });
-  document.querySelectorAll('#mandate .preset').forEach((button) => button.addEventListener('click', () => applyPreset(button.dataset.preset)));
 }
 
-/** One click: fill the form from a ready scenario, sign it, and hand the agent the matching request. */
+/** One click on a ready scenario: its tested terms become the draft, ready to sign. */
 function applyPreset(id) {
   const preset = PRESETS[id];
   const online = new Set(state.merchants.filter((m) => m.online).map((m) => m.id));
-  const typed = {
-    ...formSnapshot(),
+  const merchants = preset.merchants.filter((m) => online.has(m));
+  state.presetId = id;
+  state.draftText = L.presets[id].prompt;
+  state.draftNote = '';
+  state.draft = {
     intent: L.presets[id].intent,
     budget_total: preset.budget_total,
     auto_approve_limit: preset.auto_approve_limit,
     max_quantity: preset.max_quantity,
-    deliver_by: '',
-    categories: preset.categories,
-    merchants: preset.merchants.filter((m) => online.has(m)),
+    max_authorizations: preset.max_authorizations || 6,
+    allowed_categories: preset.categories,
+    allowed_merchants: merchants,
+    preferred_merchants: state.prefs.favorites.filter((m) => merchants.includes(m)),
+    payment_rail: state.prefs.default_rail,
+    valid_days: 7,
+    gift_needed: Boolean(preset.gift),
     gift: preset.gift ? { ...L.presets[id].gift } : null,
+    schedule: null,
+    notes: [],
   };
-  renderMandateForm('', typed);
-  state.presetId = id;
-  state.pendingPrompt = L.presets[id].prompt;
-  $('#mandate-form').requestSubmit();
+  $('#ask-text').value = L.presets[id].prompt;
+  renderDraft();
+  renderAsk();
 }
 
 function renderMandate() {
@@ -326,7 +374,7 @@ function renderMandate() {
       </dl>
     </div>
     <div class="doc-actions">
-      ${revoked ? `<button class="btn" id="new-mandate">${L.newMandate}</button>` : `<button class="btn btn-stop" id="revoke">${L.revoke}</button>`}
+      ${revoked ? `<button class="btn" id="new-mandate">${L.newMandate}</button>` : `<button class="btn btn-quiet" id="new-request">${L.newRequest}</button><button class="btn btn-stop" id="revoke">${L.revoke}</button>`}
     </div>`;
   state.freshStamp = false;
   $('#revoke')?.addEventListener('click', async () => {
@@ -335,6 +383,7 @@ function renderMandate() {
     refresh();
   });
   $('#new-mandate')?.addEventListener('click', () => location.reload());
+  $('#new-request')?.addEventListener('click', () => location.reload());
 }
 
 async function signMandate(event) {
@@ -360,25 +409,36 @@ async function signMandate(event) {
   button.disabled = true;
   button.textContent = L.signing;
   try {
-    const created = await api('/api/mandates', body);
-    state.mandate = created.mandate;
-    state.sessionId = created.session_id;
-    state.freshStamp = true;
-    $('#message').disabled = false;
-    $('#send').disabled = false;
-    renderChrome();
-    listen();
-    renderTalk();
-    refresh();
-    if (state.pendingPrompt) {
-      const prompt = state.pendingPrompt;
-      state.pendingPrompt = null;
-      sendMessage(prompt);
-    }
+    await startMandate(body, state.pendingPrompt);
+    $('#terms').close();
   } catch (error) {
-    state.pendingPrompt = null;
     renderMandateForm(L.signFailed(error.message), typed);
   }
+  state.pendingPrompt = null;
+}
+
+/** Signs the mandate, opens the conversation and hands the agent the user's request. */
+async function startMandate(body, prompt) {
+  const created = await api('/api/mandates', body);
+  state.mandate = created.mandate;
+  state.sessionId = created.session_id;
+  state.freshStamp = true;
+  enterApp();
+  if (prompt) sendMessage(prompt);
+}
+
+function enterApp() {
+  $('#home').hidden = true;
+  $('#app').hidden = false;
+  $('#message').disabled = false;
+  $('#send').disabled = false;
+  renderChrome();
+  listen();
+  renderTalk();
+  renderOrders();
+  renderSchedules();
+  refresh();
+  scrollTo({ top: 0 });
 }
 
 // ---------- Conversation ----------
@@ -484,7 +544,6 @@ function renderTalk() {
     talk.innerHTML = `<div class="empty">
       <h3>${ready ? L.emptyReadyTitle : L.emptyLockedTitle}</h3>
       <p>${ready ? L.emptyReadyText : L.emptyLockedText}</p>
-      <ol class="how">${L.how.map(([title, text]) => `<li><b>${title}</b> ${text}</li>`).join('')}</ol>
       <p class="starters-title">${ready ? L.startersReady : L.startersLocked}</p>
       <div class="starters">${startersFor().map((s) => `<button type="button" ${ready ? '' : 'disabled'}>${esc(s)}</button>`).join('')}</div>
     </div>`;
@@ -497,9 +556,17 @@ function renderTalk() {
   const atBottom = talk.scrollHeight - talk.scrollTop - talk.clientHeight < 60;
 
   let photo = 0;
+  // A model failure the guide took over from is shown as one quiet note, not as an error.
+  const takenOver = (index) => state.events.slice(index + 1).some((e) => e.by === 'guide');
+  const echoOfError = (event, index) => {
+    const next = state.events[index + 1];
+    return next?.type === 'error' && String(next.message).includes(String(event.text).trim());
+  };
   talk.innerHTML =
     state.events
-      .map((event) => {
+      .map((event, index) => {
+        if (event.type === 'assistant_text' && echoOfError(event, index) && takenOver(index)) return '';
+        if (event.type === 'error' && takenOver(index)) return `<div class="msg-note" title="${esc(event.message)}">${L.switchedToGuide}</div>`;
         if (event.type === 'user_text') {
           const src = event.attachment ? state.sentImages[photo++] : null;
           return `<div class="msg msg-user">${src ? `<img class="msg-photo" src="${src}" alt="${L.photoAlt}">` : ''}${esc(event.text)}</div>`;
@@ -507,6 +574,7 @@ function renderTalk() {
         if (event.type === 'assistant_text') return `<div class="msg msg-agent">${formatReply(event.text)}</div>`;
         if (event.type === 'thinking') return `<div class="thinking">${esc(event.text.length > 320 ? `${event.text.slice(0, 320)}…` : event.text)}</div>`;
         if (event.type === 'error') return `<div class="msg msg-error">${esc(event.message)}</div>`;
+        if (event.type === 'guide_options') return guideCards(event);
         if (event.type === 'tool_call') {
           const result = results.get(event.id);
           const step = describeStep(event, result);
@@ -519,6 +587,48 @@ function renderTalk() {
       })
       .join('') + (state.busy ? `<div class="working">${L.working}</div>` : '');
   if (atBottom) talk.scrollTop = talk.scrollHeight;
+  talk.querySelectorAll('[data-buy]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const [seq, index] = button.dataset.buy.split(':').map(Number);
+      const option = state.events.find((e) => e.seq === seq)?.options[index];
+      if (option) guideAction({ action: 'buy', option, lang });
+    }),
+  );
+}
+
+/** Plan B: the guide's best matches as cards, each with its own Buy button. */
+function guideCards(event) {
+  const later = state.events.some((e) => e.seq > event.seq && e.type === 'guide_options');
+  return `<div class="guide">
+    <p class="guide-title">${L.guideTitle}</p>
+    <ul class="guide-options">${event.options
+      .map((o, i) => {
+        const title = (lang === 'en' && o.title_en) || o.title;
+        return `<li class="option ${o.sponsored ? 'is-sponsored' : ''}">
+          <div class="option-main">
+            <p class="option-title">${esc(title)}</p>
+            <p class="option-shop">${o.favorite ? `<span class="star-on" title="${L.guideFav}" aria-label="${L.guideFav}">★</span> ` : ''}${esc(shopName(o.merchant_id))}</p>
+            <p class="option-facts">${esc([L.guideDelivery(o.delivery_days), L.guideRating(o.rating), o.return_days ? L.shopReturns(o.return_days) : ''].filter(Boolean).join(', '))}</p>
+            ${o.sponsored ? `<p class="sponsored-tag" title="${L.sponsoredNote}">${L.sponsored}</p>` : ''}
+          </div>
+          <button class="btn btn-small btn-ask" data-buy="${event.seq}:${i}" ${state.busy || later ? 'disabled' : ''}>${L.guideBuy(gel(o.price))}</button>
+        </li>`;
+      })
+      .join('')}</ul>
+  </div>`;
+}
+
+async function guideAction(body) {
+  if (!state.sessionId || state.busy) return;
+  state.busy = true;
+  renderTalk();
+  try {
+    await api(`/svc/agent/sessions/${state.sessionId}/guide`, body);
+  } catch (error) {
+    state.busy = false;
+    state.events.push({ type: 'error', message: L.sendFailed(error.message) });
+    renderTalk();
+  }
 }
 
 async function sendMessage(text, extra = {}) {
@@ -529,7 +639,8 @@ async function sendMessage(text, extra = {}) {
   $('#message').value = '';
   renderStatus();
   try {
-    await api(`/svc/agent/sessions/${state.sessionId}/messages`, { text: value, ...extra });
+    if (guided() && !extra.image) await api(`/svc/agent/sessions/${state.sessionId}/guide`, { action: 'search', text: value, lang });
+    else await api(`/svc/agent/sessions/${state.sessionId}/messages`, { text: value, lang, ...extra });
   } catch (error) {
     state.busy = false;
     $('#send').disabled = false;
@@ -689,6 +800,8 @@ function describeAudit(entry) {
       return ['go', A.gift_card_payment(gel(d.amount)), d.explorer_url ? chainLink(d.burn_signature, d.explorer_url) : text(d.gift_card)];
     case 'perks_released':
       return ['hold', A.perks_released, text(d.reason)];
+    case 'placement_reordered':
+      return ['hold', A.placement_reordered, text(`${shopName(d.merchant_id)}: ${(d.sponsored || []).join(', ')}`)];
     case 'perks_voucher_dropped':
       return ['stop', A.perks_voucher_dropped, text(shopName(d.merchant_id))];
     default:
@@ -791,6 +904,7 @@ function orderActions(o) {
   const canConfirm = o.delivery?.status !== 'delivered' && o.escrow !== 'RELEASED';
   return `<div class="row-actions">
       ${canConfirm ? `<button class="btn btn-small btn-go" data-confirm="${o.order_id}" data-shop="${o.merchant_id}">${L.confirmDelivery}</button>` : ''}
+      <button class="btn btn-small btn-quiet" data-return="${o.order_id}" ${state.busy ? 'disabled' : ''}>${L.returnBtn}</button>
       <button class="btn btn-small btn-ask" data-defect="${o.order_id}" aria-expanded="${state.defect === o.order_id}">${L.reportDefect}</button>
       ${papers}
     </div>${state.defect === o.order_id ? defectPanel(o) : ''}`;
@@ -850,7 +964,7 @@ photoInput.addEventListener('change', async () => {
     renderTalk();
   }
   URL.revokeObjectURL(objectUrl);
-  renderMoney();
+  renderOrders();
 });
 
 async function sendDefect(order) {
@@ -942,7 +1056,6 @@ async function runLab() {
 }
 function renderMoney() {
   const bank = state.bank;
-  const orders = state.shops.flatMap((shop) => (shop.orders || []).map((order) => ({ ...order })));
   $('#panel-money').innerHTML = `
     <div class="panel-block">
       <h3>${L.bankTitle}</h3>
@@ -966,22 +1079,7 @@ function renderMoney() {
           : `<p class="ledger-empty">${L.cardNone}</p>`
       }
     </div>
-    <div class="panel-block">
-      <h3>${L.orders}</h3>
-      ${
-        orders.length
-          ? `<ul class="rows">${orders
-              .map(
-                (o) => `<li><div class="row-head"><span>${esc(o.items.map((i) => i.title).join(', '))}</span><span class="status status-${ORDER_TONE[o.status] || 'wait'}">${L.orderStatus[o.status] || esc(o.status)}</span></div>
-                  <div class="row-sub">${o.netPayableGel !== undefined ? L.cartNet(gel(o.total), gel(o.netPayableGel)) : gel(o.total)}, ${esc(shopName(o.merchant_id))}, ${esc(o.order_id)}${o.delivery ? `, ${L.deliveryLabel(L.delivery[o.delivery.status] || o.delivery.status)}` : ''}${o.paid_by === 'gift_card' ? `, ${L.paidByGift}` : ''}</div>
-                  ${o.recipient ? `<div class="row-sub">${esc(L.recipientLine(`${o.recipient.recipientName}, ${o.recipient.recipientAddress}`))}</div>` : ''}
-                  ${escrowLine(o)}
-                  ${orderActions(o)}</li>`,
-              )
-              .join('')}</ul>`
-          : `<p class="ledger-empty">${L.ordersNone}</p>`
-      }
-    </div>`;
+`;
 
   $('#panel-money').querySelectorAll('[data-outcome]').forEach((button) =>
     button.addEventListener('click', async () => {
@@ -989,7 +1087,6 @@ function renderMoney() {
       refresh();
     }),
   );
-  const panel = $('#panel-money');
   $('#cap-test')?.addEventListener('click', async (event) => {
     event.currentTarget.disabled = true;
     try {
@@ -1000,7 +1097,37 @@ function renderMoney() {
     }
     refresh();
   });
+}
+
+/** The user's orders, with what they can do next: confirm, return, report a defect, take the dispute file. */
+function renderOrders() {
+  const box = $('#orders');
+  const orders = state.shops.flatMap((shop) => (shop.orders || []).map((order) => ({ ...order })));
+  box.innerHTML = `<h3 class="side-title">${L.orders}</h3>${
+    orders.length
+      ? `<ul class="rows orders">${orders
+          .map((o) => {
+            const returnable = o.status === 'paid' && o.return_until;
+            return `<li><div class="row-head"><span>${esc(o.items.map((i) => i.title).join(', '))}</span><span class="status status-${ORDER_TONE[o.status] || 'wait'}">${L.orderStatus[o.status] || esc(o.status)}</span></div>
+              <div class="row-sub">${o.netPayableGel !== undefined ? L.cartNet(gel(o.total), gel(o.netPayableGel)) : gel(o.total)}, ${esc(shopName(o.merchant_id))}${o.delivery ? `, ${L.deliveryLabel(L.delivery[o.delivery.status] || o.delivery.status)}` : ''}${o.paid_by === 'gift_card' ? `, ${L.paidByGift}` : ''}</div>
+              ${returnable ? `<div class="row-sub return-line">${esc(L.returnUntil(o.return_until))}</div>` : ''}
+              ${o.recipient ? `<div class="row-sub">${esc(L.recipientLine(`${o.recipient.recipientName}, ${o.recipient.recipientAddress}`))}</div>` : ''}
+              ${escrowLine(o)}
+              ${orderActions(o)}</li>`;
+          })
+          .join('')}</ul>`
+      : `<p class="ledger-empty">${L.ordersNone}</p>`
+  }`;
+  const panel = box;
   const orderOf = (id) => orders.find((o) => o.order_id === id);
+  panel.querySelectorAll('[data-return]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const o = orderOf(button.dataset.return);
+      if (!o) return;
+      if (guided()) guideAction({ action: 'refund', merchant_id: o.merchant_id, order_id: o.order_id, lang });
+      else sendMessage(L.returnRequest(o.order_id, o.items.map((i) => i.title).join(', '), shopName(o.merchant_id)));
+    }),
+  );
   panel.querySelectorAll('[data-confirm]').forEach((button) =>
     button.addEventListener('click', async () => {
       button.disabled = true;
@@ -1017,21 +1144,21 @@ function renderMoney() {
     button.addEventListener('click', () => {
       state.defect = state.defect === button.dataset.defect ? null : button.dataset.defect;
       state.defectImage = null;
-      renderMoney();
+      renderOrders();
     }),
   );
   panel.querySelectorAll('[data-sample-shot]').forEach((button) =>
     button.addEventListener('click', async () => {
       const kind = button.dataset.sampleShot;
       state.defectImage = { kind, src: await rasterize(SAMPLES[kind], 'image/png', 900) };
-      renderMoney();
+      renderOrders();
     }),
   );
   panel.querySelector('[data-upload]')?.addEventListener('click', () => photoInput.click());
   panel.querySelector('[data-defect-close]')?.addEventListener('click', () => {
     state.defect = null;
     state.defectImage = null;
-    renderMoney();
+    renderOrders();
   });
   panel.querySelector('[data-defect-send]')?.addEventListener('click', () => sendDefect(orderOf(state.defect)));
 }
@@ -1122,17 +1249,383 @@ function renderPerks() {
   });
 }
 
+// ---------- Home: one question, a draft to sign, offers, shops, scheduled tasks ----------
+function renderHome() {
+  renderAsk();
+  renderDraft();
+  renderOffers();
+  renderShops();
+  renderSchedules();
+}
+
+function renderAsk() {
+  $('#ask-chips').innerHTML = `<span class="chips-label">${L.chipsLabel}</span>${Object.entries(L.presets)
+    .map(([id, p]) => `<button type="button" class="chip" data-preset="${id}" aria-pressed="${state.presetId === id && Boolean(state.draft)}">${esc(p.label)}</button>`)
+    .join('')}`;
+  $('#ask-chips').querySelectorAll('[data-preset]').forEach((button) => button.addEventListener('click', () => applyPreset(button.dataset.preset)));
+  const status = $('#ask-status');
+  status.textContent = state.health === null ? '' : guided() ? L.statusGuided : L.statusAi;
+  status.dataset.tone = guided() ? 'guided' : 'ai';
+}
+
+async function askDraft(text) {
+  const value = text.trim();
+  if (!value) {
+    state.draftNote = L.draftNeedText;
+    return renderDraft();
+  }
+  state.presetId = null;
+  state.draftNote = '';
+  try {
+    const { draft } = await api('/api/draft', { text: value });
+    state.draft = { ...draft, gift: null };
+    state.draftText = value;
+  } catch (error) {
+    state.draft = null;
+    state.draftNote = L.draftFailed(error.message);
+  }
+  renderDraft();
+  renderAsk();
+}
+
+/** A local date-time value for <input type=datetime-local>. */
+const localInput = (iso) => {
+  const d = new Date(iso);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+};
+const whenText = (iso) => new Date(iso).toLocaleString(L.locale, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+
+function renderDraft() {
+  const box = $('#draft');
+  const d = state.draft;
+  if (!d) {
+    box.innerHTML = state.draftNote ? `<p class="draft-note">${esc(state.draftNote)}</p>` : '';
+    return;
+  }
+  const money = (name, value) => `<input class="inline-num" type="number" name="${name}" value="${esc(value)}" min="1" step="1" aria-label="${name === 'budget_total' ? L.aria.budget : L.aria.auto}"><span class="inline-unit">₾</span>`;
+  const shops = d.allowed_merchants.map((id) => `${d.preferred_merchants?.includes(id) ? '★ ' : ''}${esc(shopName(id))}`).join(', ');
+  const cats = d.allowed_categories.map((c) => L.categories[c] || c).join(', ');
+  const gift = d.gift || {};
+  const field = (name, label, value, extra = '') => `<label class="gift-field"><span>${label}</span><input type="text" name="${name}" value="${esc(value || '')}" autocomplete="off" ${extra}></label>`;
+  const schedule = d.schedule || null;
+  const notes = [
+    d.notes?.includes('budget_guessed') ? L.draftGuessed : '',
+    d.notes?.includes('categories_guessed') ? L.draftCatsGuessed : '',
+    d.notes?.includes('room_above_limit') ? L.draftMore : '',
+  ].filter(Boolean);
+
+  box.innerHTML = `<form class="draft-card" id="draft-form">
+    <div class="draft-head">
+      <h2>${L.draftTitle}</h2>
+      <p class="draft-intent">${esc(d.intent)}</p>
+    </div>
+    <p class="draft-line">${fill(L.draftBudget, { budget: money('budget_total', d.budget_total), auto: money('auto_approve_limit', d.auto_approve_limit) })}</p>
+    <p class="draft-line">${fill(L.draftWhere, { shops: `<b>${shops || '—'}</b>`, cats: `<b>${esc(cats)}</b>` })}${d.preferred_merchants?.length ? ` ${L.draftFavFirst}` : ''}</p>
+    ${notes.map((n) => `<p class="draft-hint">${esc(n)}</p>`).join('')}
+    <div class="draft-row">
+      <span class="draft-label">${L.draftPay}</span>
+      <div class="segmented rail-toggle" role="radiogroup" aria-label="${L.draftPay}">
+        <label><input type="radio" name="payment_rail" value="tbc-card" ${d.payment_rail !== 'solana-devnet' ? 'checked' : ''}><span>${L.railCard}</span></label>
+        <label><input type="radio" name="payment_rail" value="solana-devnet" ${d.payment_rail === 'solana-devnet' ? 'checked' : ''}><span>${L.railSolana}</span></label>
+      </div>
+    </div>
+    ${
+      d.gift_needed
+        ? `<fieldset class="draft-gift"><legend>${L.draftGift}</legend>
+            <div class="gift-grid">
+              ${field('gift_name', L.giftName, gift.recipientName)}
+              ${field('gift_phone', L.giftPhone, gift.recipientPhone, 'inputmode="tel"')}
+              ${field('gift_address', L.giftAddress, gift.recipientAddress)}
+              ${field('gift_message', L.giftMessage, gift.giftMessage, 'maxlength="300"')}
+            </div>
+            <label class="gift-hide"><input type="checkbox" name="gift_hide" ${gift.hidePriceOnReceipt ? 'checked' : ''}>${L.giftHidePrice}</label>
+            <p class="draft-hint">${L.giftHint}</p>
+          </fieldset>`
+        : ''
+    }
+    <details class="draft-later" ${schedule ? 'open' : ''}>
+      <summary><label><input type="checkbox" name="later" ${schedule ? 'checked' : ''}>${L.draftSchedule}</label></summary>
+      <div class="draft-row">
+        <label class="draft-when"><span>${L.draftScheduleAt}</span><input type="datetime-local" name="run_at" value="${localInput(schedule?.run_at || Date.now() + 3_600_000)}"></label>
+        <label class="draft-when"><span>${L.draftRepeat}</span><select name="repeat">${['once', 'daily', 'weekly'].map((r) => `<option value="${r}" ${(schedule?.repeat || 'once') === r ? 'selected' : ''}>${L.repeat[r]}</option>`).join('')}</select></label>
+      </div>
+    </details>
+    <div class="draft-actions">
+      <button class="btn btn-sign" type="submit" id="draft-sign">${schedule ? L.draftSchedSign : L.draftSign}</button>
+      <button class="btn btn-quiet" type="button" id="draft-edit">${L.draftEdit}</button>
+      <button class="btn btn-quiet" type="button" id="draft-cancel">${L.draftCancel}</button>
+    </div>
+    ${state.draftNote ? `<p class="doc-error">${esc(state.draftNote)}</p>` : ''}
+  </form>`;
+
+  const form = $('#draft-form');
+  const later = form.querySelector('.draft-later');
+  const laterOn = form.querySelector('[name=later]');
+  const syncLater = () => {
+    later.open = laterOn.checked;
+    $('#draft-sign').textContent = laterOn.checked ? L.draftSchedSign : L.draftSign;
+  };
+  laterOn.addEventListener('change', syncLater);
+  later.querySelector('summary').addEventListener('click', (event) => {
+    if (event.target.closest('label')) return;
+    event.preventDefault();
+    laterOn.checked = !laterOn.checked;
+    syncLater();
+  });
+  form.addEventListener('submit', signDraft);
+  $('#draft-cancel').addEventListener('click', () => {
+    state.draft = null;
+    state.draftNote = '';
+    renderDraft();
+    renderAsk();
+  });
+  $('#draft-edit').addEventListener('click', () => {
+    const body = draftBody();
+    state.pendingPrompt = state.draftText;
+    renderMandateForm('', {
+      intent: body.intent,
+      budget_total: body.budget_total,
+      auto_approve_limit: body.auto_approve_limit,
+      max_quantity: body.max_quantity,
+      valid_days: body.valid_days,
+      deliver_by: '',
+      categories: body.allowed_categories,
+      merchants: body.allowed_merchants,
+      payment_rail: body.payment_rail,
+      gift: body.gift || null,
+    });
+    // The form keeps the request: it is sent to the agent once the edited mandate is signed.
+    $('#mandate-form').addEventListener('input', () => (state.pendingPrompt = state.draftText), { once: false });
+    $('#terms').showModal();
+  });
+}
+
+/** The draft as /api/mandates expects it, with what the user changed on the card. */
+function draftBody() {
+  const d = state.draft;
+  const data = new FormData($('#draft-form'));
+  const budget = Number(data.get('budget_total')) || d.budget_total;
+  const gift = d.gift_needed
+    ? {
+        recipientName: String(data.get('gift_name') || '').trim(),
+        recipientPhone: String(data.get('gift_phone') || '').trim(),
+        recipientAddress: String(data.get('gift_address') || '').trim(),
+        giftMessage: String(data.get('gift_message') || '').trim(),
+        hidePriceOnReceipt: Boolean(data.get('gift_hide')),
+      }
+    : null;
+  return {
+    intent: d.intent,
+    budget_total: budget,
+    auto_approve_limit: Number(data.get('auto_approve_limit')) || d.auto_approve_limit,
+    max_quantity: d.max_quantity,
+    max_authorizations: d.max_authorizations,
+    valid_days: d.valid_days,
+    deliver_by: null,
+    allowed_categories: d.allowed_categories,
+    allowed_merchants: d.allowed_merchants,
+    preferred_merchants: d.preferred_merchants,
+    payment_rail: data.get('payment_rail') === 'solana-devnet' ? 'solana-devnet' : 'tbc-card',
+    ...(gift ? { gift } : {}),
+    later: data.get('later') ? { run_at: new Date(String(data.get('run_at'))).toISOString(), repeat: String(data.get('repeat') || 'once') } : null,
+  };
+}
+
+async function signDraft(event) {
+  event.preventDefault();
+  const { later, ...body } = draftBody();
+  const problem =
+    body.allowed_merchants.length === 0
+      ? L.pickOne
+      : body.auto_approve_limit > body.budget_total
+        ? L.limitOverBudget
+        : body.gift && !(body.gift.recipientName && body.gift.recipientPhone && body.gift.recipientAddress)
+          ? L.giftMissing
+          : later && Number.isNaN(Date.parse(later.run_at))
+            ? L.draftWhenMissing
+            : '';
+  if (problem) {
+    state.draftNote = problem;
+    return renderDraft();
+  }
+  const button = $('#draft-sign');
+  button.disabled = true;
+  button.textContent = L.signing;
+  try {
+    if (later) {
+      const task = await api('/api/schedules', { text: state.draftText, form: body, run_at: later.run_at, repeat: later.repeat });
+      state.draft = null;
+      state.draftNote = L.scheduledOk(whenText(task.run_at));
+      $('#ask-text').value = '';
+      await loadSchedules();
+      renderDraft();
+      renderAsk();
+      return;
+    }
+    // The user's usual payment rail is remembered for the next draft.
+    if (body.payment_rail !== state.prefs.default_rail) api('/api/prefs', { default_rail: body.payment_rail }).then((prefs) => (state.prefs = prefs)).catch(() => {});
+    await startMandate(body, state.draftText);
+  } catch (error) {
+    state.draftNote = L.signFailed(error.message);
+    renderDraft();
+  }
+}
+
+function offerCard(o) {
+  const ticket = (kind, value, title, terms, extra = '') =>
+    `<li class="ticket-offer offer-${kind}" ${extra}><span class="offer-value">${value}</span><span class="offer-body"><b>${title}</b><span>${terms}</span></span></li>`;
+  const until = o.expires_at ? L.offerUntil(o.expires_at.slice(0, 10)) : '';
+  const valueOf = (x) => (x.unit === 'percent' ? `−${x.value}%` : `−${x.value} ₾`);
+  switch (o.kind) {
+    case 'first_order':
+      return ticket('first', valueOf(o), esc(L.offerFirst), esc(L.offerFirstTerms(gel(o.min_spend_gel))));
+    case 'coupon':
+      return ticket('coupon', valueOf(o), esc((lang === 'en' && o.title_en) || o.title), esc([o.min_spend_gel ? L.couponMin(gel(o.min_spend_gel)) : '', until].filter(Boolean).join(', ')));
+    case 'points':
+      return ticket('points', esc(String(o.available)), esc(L.offerPoints), esc(L.offerPointsTerms), 'data-wallet');
+    case 'free_delivery':
+      return ticket('delivery', '0 ₾', esc(L.offerFree), esc(L.offerFreeTerms(gel(o.from_gel), shopName(o.merchant_id))));
+    case 'sponsored':
+      return `<li class="ticket-offer offer-sponsored"><button type="button" data-ask="${esc((lang === 'en' && o.title_en) || o.title)}" data-price="${esc(o.price)}"><span class="offer-body"><span class="sponsored-tag" title="${esc(L.sponsoredNote)}">${L.sponsored}</span><b>${esc((lang === 'en' && o.title_en) || o.title)}</b><span>${esc(`${gel(o.price)}, ${shopName(o.merchant_id)}`)}</span></span></button></li>`;
+    default:
+      return '';
+  }
+}
+
+function renderOffers() {
+  const box = $('#offers');
+  if (!state.offers.length) {
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML = `<div class="strip-head"><h2 id="offers-title">${L.offersTitle}</h2><p>${L.offersHint}</p></div>
+    <ul class="offer-list">${state.offers.map(offerCard).join('')}</ul>`;
+  box.querySelectorAll('[data-ask]').forEach((button) =>
+    button.addEventListener('click', () => {
+      const text = L.buyThis(button.dataset.ask, Math.ceil(Number(button.dataset.price) * 1.1));
+      $('#ask-text').value = text;
+      askDraft(text);
+    }),
+  );
+  box.querySelector('[data-wallet]')?.addEventListener('click', openWallet);
+}
+
+function renderShops() {
+  const box = $('#shops');
+  if (!state.merchants.length) return;
+  const favorites = new Set(state.prefs.favorites);
+  const ordered = [...state.merchants].sort((a, b) => favorites.has(b.id) - favorites.has(a.id));
+  box.innerHTML = `<div class="strip-head"><h2 id="shops-title">${L.shopsTitle}</h2><p>${L.shopsHint}</p></div>
+    <ul class="shop-list">${ordered
+      .map((m) => {
+        const fav = favorites.has(m.id);
+        return `<li class="shop ${fav ? 'is-fav' : ''} ${m.online ? '' : 'is-off'}">
+          <button type="button" class="star" data-fav="${m.id}" aria-pressed="${fav}" aria-label="${esc(fav ? L.favRemove(shopName(m.id)) : L.favAdd(shopName(m.id)))}">${fav ? '★' : '☆'}</button>
+          <div class="shop-body">
+            <p class="shop-name">${esc(shopName(m.id))}</p>
+            <p class="shop-sells">${m.online ? esc([shopCity(m), (m.categories || []).filter((c) => c !== 'gift_cards').map((c) => L.categories[c] || c).join(', ')].filter(Boolean).join(': ')) : L.shopOffline}</p>
+            ${
+              m.online
+                ? `<p class="shop-terms">${esc(L.shopDelivery(gel(m.delivery_fee), gel(m.free_delivery_from)))}</p>
+                   <p class="shop-terms shop-return" title="${esc((lang === 'en' ? m.return_policy?.en : m.return_policy?.ka) || '')}">${esc(L.shopReturns(m.return_days))}</p>`
+                : ''
+            }
+          </div>
+        </li>`;
+      })
+      .join('')}</ul>`;
+  box.querySelectorAll('[data-fav]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      const id = button.dataset.fav;
+      const next = favorites.has(id) ? state.prefs.favorites.filter((x) => x !== id) : [...state.prefs.favorites, id];
+      state.prefs = await api('/api/prefs', { favorites: next }).catch(() => state.prefs);
+      renderShops();
+      // An open draft follows the stars.
+      if (state.draft) {
+        state.draft.preferred_merchants = state.prefs.favorites.filter((x) => state.draft.allowed_merchants.includes(x));
+        renderDraft();
+      }
+    }),
+  );
+}
+
+async function loadSchedules() {
+  const result = await api('/api/schedules').catch(() => null);
+  if (result) state.schedules = result.schedules;
+  renderSchedules();
+}
+
+function renderSchedules() {
+  const list = state.schedules.filter((t) => t.status !== 'cancelled').slice(0, 6);
+  const html = list.length
+    ? `<h2 class="side-title">${L.schedulesTitle}</h2><ul class="rows schedules">${list
+        .map((t) => {
+          const run = t.runs?.[0];
+          const status = t.status === 'scheduled' ? L.schedNext(whenText(t.run_at)) : t.status === 'done' ? L.schedDone : L.schedFailed;
+          return `<li><div class="row-head"><span>${esc(t.text)}</span><span class="status status-${t.status === 'scheduled' ? 'wait' : t.status === 'done' ? 'good' : 'bad'}">${esc(t.repeat === 'once' ? L.repeat.once : L.repeat[t.repeat])}</span></div>
+            <div class="row-sub">${esc(status)}${run?.error ? `, ${esc(run.error)}` : ''}</div>
+            <div class="row-actions">
+              ${t.status === 'scheduled' ? `<button class="btn btn-small btn-quiet" data-run="${t.id}">${L.schedRunNow}</button><button class="btn btn-small btn-stop" data-cancel="${t.id}">${L.schedCancel}</button>` : ''}
+              ${run?.session_id ? `<button class="btn btn-small btn-quiet" data-open="${t.id}">${L.schedOpen}</button>` : ''}
+            </div></li>`;
+        })
+        .join('')}</ul>`
+    : '';
+  for (const id of ['#schedules-home', '#schedules']) {
+    const box = $(id);
+    box.innerHTML = html;
+    box.querySelectorAll('[data-run]').forEach((button) =>
+      button.addEventListener('click', async () => {
+        button.disabled = true;
+        const result = await api(`/api/schedules/${button.dataset.run}/run-now`, {}).catch((error) => ({ error }));
+        await loadSchedules();
+        if (result.run?.session_id && !state.sessionId) openRun(result.run);
+      }),
+    );
+    box.querySelectorAll('[data-cancel]').forEach((button) =>
+      button.addEventListener('click', async () => {
+        await api(`/api/schedules/${button.dataset.cancel}/cancel`, {}).catch(() => {});
+        loadSchedules();
+      }),
+    );
+    box.querySelectorAll('[data-open]').forEach((button) =>
+      button.addEventListener('click', () => openRun(state.schedules.find((t) => t.id === button.dataset.open)?.runs?.[0])),
+    );
+  }
+}
+
+/** Opens the conversation a scheduled run started, with its mandate. */
+async function openRun(run) {
+  if (!run?.session_id || !run.mandate_id) return;
+  const guard = await api(`/svc/guard/state?mandate=${run.mandate_id}`).catch(() => null);
+  if (!guard?.mandate) return;
+  state.guard = guard;
+  state.mandate = guard.mandate;
+  state.sessionId = run.session_id;
+  state.events = [];
+  enterApp();
+  renderMandate();
+}
+
+function openWallet() {
+  renderPerks();
+  $('#wallet').showModal();
+}
+
 // ---------- Live data ----------
 let refreshTimer = null;
 function refresh() {
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(async () => {
     const id = state.mandate?.id;
-    const [guard, audit, bank, perks, ...shops] = await Promise.all([
+    const home = !state.sessionId;
+    const [guard, audit, bank, perks, health, offers, ...shops] = await Promise.all([
       id ? api(`/svc/guard/state?mandate=${id}`).catch(() => null) : null,
       id ? api(`/svc/guard/audit?mandate=${id}`).catch(() => null) : null,
       api('/svc/bank/admin/state').catch(() => null),
       api('/api/perks').catch(() => null),
+      api('/svc/agent/health').catch(() => null),
+      home ? api('/api/offers').catch(() => null) : null,
       ...state.merchants.map((m) => api(`/svc/${m.id}/admin/state`).catch(() => ({ orders: [] }))),
     ]);
     if (guard) state.guard = guard;
@@ -1140,11 +1633,25 @@ function refresh() {
     state.bank = bank;
     state.shops = shops;
     if (perks) state.perks = perks;
-    renderPerks();
-    if (state.mandate) renderMandate(); // before signing, the form keeps what the user typed
+    const wasGuided = guided();
+    if (health) state.health = health;
+    const modeChanged = wasGuided !== guided();
+    if (offers) state.offers = offers.offers;
+    if ($('#wallet').open) renderPerks();
+    renderWalletChip();
+    if (home) {
+      renderOffers();
+      renderAsk();
+      return;
+    }
+    if (modeChanged) renderChrome();
+    if (state.mandate) renderMandate();
     renderApproval();
-    renderAudit();
-    renderMoney();
+    if (state.guardView) {
+      renderAudit();
+      renderMoney();
+    }
+    renderOrders();
     renderTalk();
   }, 80);
 }
@@ -1153,11 +1660,21 @@ function refresh() {
  * Live updates by polling. Event streams are not used for the conversation
  * because some tunnels and proxies buffer them, which would freeze the page.
  */
+let listening = false;
 function listen() {
+  if (listening) return;
+  listening = true;
   let seen = 0;
   let stopped = false;
+  let current = state.sessionId;
   const tick = async () => {
     if (stopped) return;
+    if (current !== state.sessionId) {
+      // Another conversation was opened, for example the result of a scheduled task.
+      current = state.sessionId;
+      seen = 0;
+      state.events = [];
+    }
     try {
       const { events } = await api(`/svc/agent/sessions/${state.sessionId}/poll?since=${seen}`);
       let changed = false;
@@ -1170,7 +1687,7 @@ function listen() {
           needRefresh = true;
         } else {
           if (event.type === 'user_text') state.busy = true;
-          if (event.type === 'tool_result') needRefresh = true;
+          if (event.type === 'tool_result' || event.type === 'guide_options') needRefresh = true;
           state.events.push(event);
         }
         changed = true;
@@ -1220,15 +1737,56 @@ $('#message').addEventListener('keydown', (event) => {
   }
 });
 
+$('#ask-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  askDraft($('#ask-text').value);
+});
+$('#guard-toggle').addEventListener('change', (event) => {
+  state.guardView = event.target.checked;
+  try {
+    localStorage.setItem('mindoba-guard', state.guardView ? 'on' : 'off');
+  } catch {
+    // the choice holds for this visit
+  }
+  renderChrome();
+  renderAudit();
+  renderMoney();
+  renderLab();
+  // Before signing there is nothing to watch yet: the Guard view starts with the first mandate.
+  if (state.guardView && !state.sessionId) $('#ask-status').textContent = L.guardAfterSign;
+});
+$('#wallet-open').addEventListener('click', openWallet);
+$('#wallet-close').addEventListener('click', () => $('#wallet').close());
+$('#terms-close').addEventListener('click', () => $('#terms').close());
+for (const dialog of [$('#wallet'), $('#terms')]) {
+  // A click on the dimmed backdrop closes the drawer.
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+}
+
 renderChrome();
 (async () => {
-  state.merchants = (await api('/api/merchants')).merchants;
-  state.health = (await api('/svc/agent/health').catch(() => undefined)) ?? { ready: false };
+  const [merchants, prefs, health, offers] = await Promise.all([
+    api('/api/merchants').catch(() => ({ merchants: [] })),
+    api('/api/prefs').catch(() => null),
+    api('/svc/agent/health').catch(() => undefined),
+    api('/api/offers').catch(() => null),
+  ]);
+  state.merchants = merchants.merchants;
+  if (prefs) state.prefs = prefs;
+  state.health = health ?? { ready: false };
+  if (offers) state.offers = offers.offers;
   renderChrome();
-  renderMandateForm();
+  renderHome();
   renderTalk();
   renderAudit();
   renderPerks();
   renderLab();
+  loadSchedules();
   refresh();
+  $('#ask-text').focus();
 })();
+setInterval(() => {
+  if (!state.sessionId) loadSchedules();
+}, 20_000);

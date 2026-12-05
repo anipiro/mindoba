@@ -10,31 +10,43 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <header class="masthead">
-    <div class="brand">
+  <header class="topbar">
+    <a class="brand" href="/" id="home-link">
       <span class="brand-mark" aria-hidden="true">მ</span>
-      <div>
-        <h1 id="brand-name">მინდობა</h1>
-        <p id="tagline"></p>
-      </div>
-    </div>
-    <div class="masthead-side">
+      <span class="brand-text"><b id="brand-name">მინდობა</b><span id="tagline"></span></span>
+    </a>
+    <div class="topbar-side">
+      <span class="mode-note" id="model-note" hidden></span>
+      <button type="button" class="wallet-chip" id="wallet-open" aria-haspopup="dialog"></button>
+      <label class="guard-toggle"><input type="checkbox" id="guard-toggle" role="switch"><span id="guard-toggle-label"></span></label>
       <div class="lang-switch" role="group" id="lang-switch">
         <button type="button" data-lang="ka" aria-pressed="true">KA</button>
         <button type="button" data-lang="en" aria-pressed="false">EN</button>
       </div>
-      <div class="masthead-notes">
-        <span class="note note-missing" id="model-note" hidden></span>
-      </div>
     </div>
   </header>
 
-  <main class="desk">
-    <section class="column" aria-labelledby="mandate-heading">
-      <article class="document" id="mandate"></article>
+  <!-- Before signing: one question, a draft to sign, offers and shops. -->
+  <main class="home" id="home">
+    <section class="ask" aria-labelledby="ask-title">
+      <h1 id="ask-title"></h1>
+      <form class="ask-line" id="ask-form">
+        <label class="visually-hidden" for="ask-text" id="ask-label"></label>
+        <input id="ask-text" type="text" autocomplete="off" maxlength="200">
+        <button class="btn btn-ask" type="submit" id="ask-go"></button>
+      </form>
+      <div class="ask-chips" id="ask-chips"></div>
+      <p class="ask-status" id="ask-status"></p>
     </section>
+    <section id="draft" aria-live="polite"></section>
+    <section class="strip" id="offers" aria-labelledby="offers-title"></section>
+    <section class="strip" id="shops" aria-labelledby="shops-title"></section>
+    <section class="strip" id="schedules-home"></section>
+  </main>
 
-    <section class="column column-talk" aria-labelledby="talk-heading">
+  <!-- After signing: the conversation, with the mandate and the orders beside it. -->
+  <main class="app" id="app" hidden>
+    <section class="column-talk" aria-labelledby="talk-heading">
       <div class="talk-head">
         <span class="agent-seal" aria-hidden="true">მ</span>
         <h2 id="talk-heading" class="column-title"></h2>
@@ -49,19 +61,39 @@
       </form>
     </section>
 
-    <section class="column panel" id="ledger">
+    <aside class="side">
+      <article class="document mandate-card" id="mandate"></article>
+      <section class="side-block" id="orders"></section>
+      <section class="side-block" id="schedules"></section>
+    </aside>
+
+    <section class="panel" id="ledger" hidden>
       <div class="tabs" role="tablist">
         <button role="tab" id="tab-audit" aria-selected="true" aria-controls="panel-audit"></button>
         <button role="tab" id="tab-money" aria-selected="false" aria-controls="panel-money"></button>
-        <button role="tab" id="tab-perks" aria-selected="false" aria-controls="panel-perks"></button>
         <button role="tab" id="tab-lab" aria-selected="false" aria-controls="panel-lab"></button>
       </div>
       <div role="tabpanel" id="panel-audit" aria-labelledby="tab-audit"></div>
       <div role="tabpanel" id="panel-money" aria-labelledby="tab-money" hidden></div>
-      <div role="tabpanel" id="panel-perks" aria-labelledby="tab-perks" hidden></div>
       <div role="tabpanel" id="panel-lab" aria-labelledby="tab-lab" hidden></div>
     </section>
   </main>
+
+  <dialog class="drawer" id="wallet" aria-labelledby="wallet-title">
+    <div class="drawer-head">
+      <h2 id="wallet-title"></h2>
+      <button type="button" class="btn btn-quiet btn-small" id="wallet-close"></button>
+    </div>
+    <div id="panel-perks"></div>
+  </dialog>
+
+  <dialog class="drawer drawer-wide" id="terms" aria-labelledby="mandate-heading">
+    <div class="drawer-head">
+      <span></span>
+      <button type="button" class="btn btn-quiet btn-small" id="terms-close"></button>
+    </div>
+    <article class="document" id="terms-form"></article>
+  </dialog>
 
   <script type="module" src="/app.js"></script>
 </body>

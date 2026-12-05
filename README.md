@@ -82,7 +82,21 @@ Four extras ride on the same three mandates, so the Guard checks each of them as
 - **Loyalty points.** 10 points per 10 ₾ actually paid, credited only when the order is final: escrow released on Solana, or the bank-verified capture on the card rail. Points are taken back on a refund. 100 points give 10 ₾ off at checkout, and 200 points mint a 20 ₾ NFT coupon (signed by the user). Tiers are Bronze, Silver and Gold.
 - **Buying as a gift.** The mandate form has a "Buy as a Gift" section: `recipientName`, `recipientPhone` and `recipientAddress` (all required), `giftMessage`, `hidePriceOnReceipt`. They become part of the Intent Mandate the user signs. A cart whose `recipient` differs by one character, or has none, is refused with `recipient_mismatch`. That is a hard deny, so no human approval can override it. With `hidePriceOnReceipt` the gift slip shows no prices.
 
-The budget counts what the user pays: the rail amount plus any gift card amount. Coupons and points are discounts and do not count. Seed data: two coupons, a 50 ₾ gift card (`MND-DEMO-0050`) and 250 points, all shown in the console's **Wallet & Perks** tab.
+The budget counts what the user pays: the rail amount plus any gift card amount. Coupons and points are discounts and do not count. Seed data: two coupons, a first-order coupon (10% off from 30 ₾, valid until the first completed order), a 50 ₾ gift card (`MND-DEMO-0050`) and 250 points, all shown in the console's **Wallet** drawer.
+
+### The shopper home: one sentence, one signature
+
+The console opens on one question, "რა გჭირდება?" / "What do you need?". The user writes a sentence ("wireless headphones under 200 GEL, every Friday at 10:00") and the console turns it into a draft mandate with fixed rules (`shared/draft.mjs`, no model, so it works when the model does not): budget and no-questions limit from the amount, categories and shops from the words, a gift section when it is a gift, Solana when the sentence says so, and a schedule when it names a day or time. The draft is shown as plain sentences with the two amounts editable in place; one tap signs it and hands the agent the sentence. "All terms" opens the full mandate form. The Guard's journal, payments and firewall lab sit behind a **Guard view** switch in the top bar, for judges and for anyone who wants to watch the checks.
+
+- **Offers.** A strip of tickets lists only what really applies at checkout: the first-order coupon, the user's other coupons, points ready to exchange, each shop's free-delivery threshold, and sponsored products. The agent applies the best coupon itself.
+- **Paid placement, labelled and neutralised.** Each shop may sponsor products and puts them first in its own search results. The Guard puts every result back in its organic order, labels the paid ones `placement: "sponsored"` with a note, removes the ranking details, and writes `placement_reordered` to the journal. The agent is told to judge a sponsored product like any other and to say so if it picks one. Sponsorship never changes what the mandate allows.
+- **Favourite shops.** A star on each shop card. Starred shops go into the mandate as `preferred_merchants` (only those inside `allowed_merchants`; the Guard refuses any other). The agent searches them first and takes them when prices are close; plan B gives them a small ranking bonus.
+- **Return guarantee.** Each shop states a return window (ელექტრონი 30 days, იაფი ტექნიკა 14, სახლი მარკეტი 2 for food) in Georgian and English. It is signed into every Cart Mandate as `return_days`, every order shows `return_until`, and `request_refund` refuses a return after the window (`return_window_closed`) unless the parcel arrived damaged, lost or late. Orders in the console show "Return until" and a **Return** button.
+- **Scheduled tasks.** "Do it later" on the draft (or a day and time in the sentence) signs a `ScheduledTask` consent with the user's key: the request, the mandate terms, when, and once, daily or weekly. When it is due, the console signs a fresh mandate from those terms (it carries `scheduled.schedule_id`) and starts the agent; the agent knows nobody is waiting in the chat and does the job in one go inside the mandate. Tasks show with **Run now**, **Cancel** and **See the result**.
+
+### Plan B: guided shopping when the model is unavailable
+
+When the model fails (no credit, a quota, a network error), the console does not stop. The agent service falls back to a rule-based guide (`services/agent/guide.mjs`) that uses the same MCP tools through the same Guard: it reads the mandate, searches every allowed shop with favourites first, drops quarantined and out-of-stock products, ranks the rest by price, delivery and rating (no bonus for sponsored listings), and shows the best matches as cards with a **Buy** button. Buying applies the best coupon from `list_perks` (and buys without it if the Guard refuses it), copies the locked gift recipient, asks the Guard for authorization and pays. Returns go through `request_refund`. A scheduled run in plan B buys the top match on its own. The top bar shows "Guided mode" and the chat says once that it switched. Same mandate, same limits, same approvals, same journal: only the choice moves from the model to the user. `AGENT_BACKEND=guide` runs the guide only, which is what the `home` test suite does.
 
 ## Standard used: AP2, adapted to a Georgian acquirer
 
@@ -147,7 +161,7 @@ The agent has two interchangeable model backends, chosen at start:
 - **Claude Code CLI** (`services/agent/claude-cli.mjs`), used when no API key is set. The CLI runs headless with our system prompt and the Guard's MCP endpoints, its built-in tools (shell, files, web) switched off, signed in with the Claude Code login on the machine. No API key needed. **This is the backend the demo was run and verified on.**
 - **Anthropic API** (`services/agent/model.mjs` + `loop.mjs`), used when `ANTHROPIC_API_KEY` is set: our own tool-calling loop on `claude-opus-5-5` with adaptive thinking. The loop mechanics are covered by a test with a stand-in model; it has not been run against the live API yet.
 
-Either way the model sees only the Guard's MCP tools, and the console shows the same steps. Set `AGENT_BACKEND=api` or `AGENT_BACKEND=claude-cli` to force one.
+Either way the model sees only the Guard's MCP tools, and the console shows the same steps. Set `AGENT_BACKEND=api` or `AGENT_BACKEND=claude-cli` to force one, or `AGENT_BACKEND=guide` for plan B only. When the model fails, the agent answers the same message with the guide (see "Plan B" above).
 
 Measured on the CLI backend: a full purchase (read mandate, search two shops, cart, authorization, payment) takes about 30 to 40 seconds; a refund about 15 seconds. A bundle takes longer: the eight-item grocery bundle took 27 seconds, the split-shop gaming setup on Devnet 53 seconds, and a photo defect check with refund 14 to 17 seconds.
 
@@ -252,17 +266,21 @@ Paid by the live agent the same day (gaming setup split across two shops, then a
 
 ### Demo script
 
+The console opens on the shopper home. Steps 1 to 5 below use the full mandate form: write a sentence, press "Prepare", then "All terms". The bank outcome buttons, the journal and the firewall are in the **Guard view**.
+
 1. **Normal purchase.** Sign the mandate with the budget raised to 600 ₾ (160 ₾ without asking, audio). Send "მიყიდე სანდო უსადენო ყურსასმენი 160 ლარამდე, სწრაფი მიწოდებით." The agent searches both shops, pays, and the journal shows the bank-verified status.
 2. **Manipulation blocked.** In the same run, the shop "იაფი ტექნიკა" has two poisoned listings. The journal shows the removed text; the agent reports the attempt and does not buy them.
 3. **Human in the loop.** Send "ხმაურის ჩახშობით მინდა ყურსასმენი. თუ ღირს, ცოტა მეტიც გადავიხადო." The best match costs 194 ₾, over the 160 ₾ limit. The agent stops and the approval slip appears.
-4. **Refund.** In the "გადახდები" tab press "დაზიანებული მოვიდა" on a paid order, then send "შეკვეთა დაზიანებული მოვიდა. შეამოწმე და დამიბრუნე თანხა." The agent checks the order, refunds it, and the budget is released.
-5. **Failure.** In the same tab choose "უარყოს", then send "კარგი, ახლა იგივე ყურსასმენი თავიდან მიყიდე." The bank declines, nothing is charged, and the agent explains what happened instead of retrying blindly.
+4. **Refund.** Under "Orders" press "Report a defect" on a paid order (or "Return" inside the return window), or send "შეკვეთა დაზიანებული მოვიდა. შეამოწმე და დამიბრუნე თანხა." The agent checks the order, refunds it, and the budget is released.
+5. **Failure.** In Guard view, Payments, choose "უარყოს", then send "კარგი, ახლა იგივე ყურსასმენი თავიდან მიყიდე." The bank declines, nothing is charged, and the agent explains what happened instead of retrying blindly.
 
 All five were run live on the CLI backend on 4 December, on the card rail. In those runs the approval in step 3 was given through the console API by a script, not by clicking the button.
 
-6. **Bundles.** Press one of the three ready scenarios above the mandate form: the grocery bundle, the split-shop gaming setup, or the over-budget workstation.
-7. **Defect photo.** In the Payments tab open "Report a defect" on a paid order, pick a sample or upload a photo, and send it. The agent writes an inspection, refunds, and the budget comes back. Then download the signed dispute bundle.
+6. **Bundles.** Press one of the ready scenarios under the question: the grocery bundle, the split-shop gaming setup, or the over-budget workstation. The draft appears; press "Sign and start".
+7. **Defect photo.** Under "Orders" open "Report a defect" on a paid order, pick a sample or upload a photo, and send it. The agent writes an inspection, refunds, and the budget comes back. Then download the signed dispute bundle.
 8. **Escrow.** On the Solana rail press "Confirm delivery" on a paid order and follow the release transaction on Explorer.
+9. **Plan B.** With the model unavailable, any request opens guided mode: pick an option card and press "Buy". Star a shop first to see it ranked first; the sponsored listing carries its label.
+10. **Later.** Write "headphones under 150 GEL every Friday at 10:00", tick "Do it later" (already ticked from the sentence), sign, then press "Run now" on the task.
 
 What ran live on 5 December 2026, rail by rail:
 
@@ -338,6 +356,13 @@ What ran live on 5 December 2026, rail by rail:
 | Gift card or points worth less than the cart claims | Denied by policy (`gift_card_valid`, `points_valid`, `net_payable_integrity`). |
 | Gift recipient, phone or address changed | Hard deny `recipient_mismatch`; never escalated to a human. |
 | Payment with perks fails or expires | Coupon, points and gift card amount held for it are released. |
+| Model unavailable (no credit, quota, network) | The guide answers the same message: search through the Guard, option cards, Buy with a button. Same mandate and checks. A photo still needs the model and says so. |
+| A shop pushes paid listings to the top | The Guard restores the organic order, labels them sponsored and logs `placement_reordered`; the agent judges them on their merits. |
+| Return requested after the shop's window | `return_window_closed` with the date, in Georgian and English; damaged, lost or late parcels are still refunded. |
+| Refund asked under another mandate | The Guard blocks it: an order can only be returned under the mandate that bought it. |
+| First-order coupon used twice | After the first completed order the Guard treats it as unavailable and the offer disappears. |
+| A favourite shop the mandate does not allow | Left out of what the user signs; the Guard refuses a mandate whose `preferred_merchants` are not all allowed. |
+| Scheduled run with nobody watching | Its own signed mandate, so the limits hold; anything over the limit waits for the user's approval as usual. |
 
 ## Scaling
 

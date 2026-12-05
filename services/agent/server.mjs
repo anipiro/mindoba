@@ -8,6 +8,7 @@ import { newId, sha256 } from '../../shared/crypto.mjs';
 import { createClaudeModel, describeModelError } from './model.mjs';
 import { runTurn } from './loop.mjs';
 import { cliAvailable, runTurnWithCli } from './claude-cli.mjs';
+import { guideAuto, guideBuy, guideRefund, guideSearch, langOf } from './guide.mjs';
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 
@@ -21,6 +22,8 @@ export async function start() {
   const hasKey = Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
   const backend = process.env.AGENT_BACKEND || (hasKey ? 'api' : cliAvailable() ? 'claude-cli' : 'api');
   console.log(`[agent] model backend: ${backend}`);
+  // Set when the model last failed; cleared when it answers again. The console shows plan B while it is set.
+  let degraded = backend === 'guide' ? { since: new Date().toISOString(), reason: 'guide_only' } : null;
 
   function session(id) {
     const found = sessions.get(id);
@@ -70,17 +73,35 @@ export async function start() {
 
     (async () => {
       try {
+        if (backend === 'guide') {
+          await (req.body.scheduled ? guideAuto : guideSearch)({ mandateId: current.mandateId, text, emit: (event) => emit(current, event) });
+          current.messages.length = turnStart;
+          return;
+        }
         if (backend === 'claude-cli') {
           await runTurnWithCli({ session: current, text, image, emit: (event) => emit(current, event) });
         } else {
           model ||= createClaudeModel();
           await runTurn({ model, messages: current.messages, mandateId: current.mandateId, emit: (event) => emit(current, event) });
         }
+        degraded = null;
       } catch (error) {
         console.error('[agent]', error);
         emit(current, { type: 'error', message: describeModelError(error) });
         // Roll the failed turn back so the next message starts from a valid history.
         current.messages.length = turnStart;
+        degraded = { since: new Date().toISOString(), reason: describeModelError(error) };
+        // Plan B: the guide answers the same message with fixed rules, through the same Guard.
+        // A photo needs the model, so it stays with the error above.
+        if (!image) {
+          try {
+            const lang = ['ka', 'en'].includes(req.body.lang) ? req.body.lang : undefined;
+            await (req.body.scheduled ? guideAuto : guideSearch)({ mandateId: current.mandateId, text, emit: (event) => emit(current, event), explain: false, ...(lang ? { lang } : {}) });
+          } catch (guideError) {
+            console.error('[agent] guide', guideError);
+            emit(current, { type: 'error', message: guideError.message });
+          }
+        }
       } finally {
         if (inspectOrder) {
           // What the agent said about the photo is kept with the order, for the dispute file.
@@ -98,6 +119,46 @@ export async function start() {
       }
     })();
 
+    return { accepted: true };
+  });
+
+  // Plan B actions the console sends from buttons: search, buy the picked option, refund an order.
+  app.post('/sessions/:id/guide', (req) => {
+    const current = session(req.params.id);
+    if (current.busy) throw new HttpError(409, 'agent_busy', 'The agent is still working on the previous message');
+    const { action } = req.body;
+    const lang = req.body.lang === 'en' ? 'en' : req.body.lang === 'ka' ? 'ka' : langOf(req.body.text);
+    const out = (event) => emit(current, event);
+    let job;
+    if (action === 'search') {
+      const text = String(req.body.text || '').trim();
+      if (!text) throw new HttpError(400, 'empty_message', 'text is required');
+      emit(current, { type: 'user_text', text });
+      job = () => guideSearch({ mandateId: current.mandateId, text, emit: out, lang, explain: Boolean(degraded) });
+    } else if (action === 'buy') {
+      const option = req.body.option;
+      if (!option?.sku || !option?.merchant_id) throw new HttpError(400, 'option_required', 'option with sku and merchant_id is required');
+      emit(current, { type: 'user_text', text: lang === 'ka' ? `ვიყიდი: ${option.title}` : `Buy: ${option.title_en || option.title}` });
+      job = () => guideBuy({ mandateId: current.mandateId, option, qty: req.body.qty, emit: out, lang });
+    } else if (action === 'refund') {
+      if (!req.body.order_id || !req.body.merchant_id) throw new HttpError(400, 'order_required', 'order_id and merchant_id are required');
+      emit(current, { type: 'user_text', text: lang === 'ka' ? `დაბრუნება: ${req.body.order_id}` : `Return: ${req.body.order_id}` });
+      job = () => guideRefund({ mandateId: current.mandateId, merchantId: req.body.merchant_id, orderId: req.body.order_id, reason: req.body.reason, emit: out, lang });
+    } else {
+      throw new HttpError(400, 'unknown_action', 'action must be search, buy or refund');
+    }
+    current.busy = true;
+    (async () => {
+      try {
+        await job();
+      } catch (error) {
+        console.error('[agent] guide', error);
+        emit(current, { type: 'error', message: error.message });
+      } finally {
+        current.busy = false;
+        emit(current, { type: 'turn_done' });
+      }
+    })();
     return { accepted: true };
   });
 
@@ -123,7 +184,7 @@ export async function start() {
       .filter((event) => ['user_text', 'assistant_text', 'tool_call', 'tool_result', 'error'].includes(event.type))
       .map((event) => {
         const base = { seq: event.seq, ts: event.ts, type: event.type };
-        if (event.type === 'tool_call') return { ...base, tool: event.name, input: event.input };
+        if (event.type === 'tool_call') return { ...base, tool: event.name, input: event.input, ...(event.by ? { by: event.by } : {}) };
         if (event.type === 'tool_result') return { ...base, is_error: Boolean(event.is_error), output: String(event.output || '').slice(0, 600) };
         if (event.type === 'error') return { ...base, message: event.message };
         return { ...base, text: event.text, ...(event.attachment ? { attachment: event.attachment } : {}) };
@@ -134,7 +195,9 @@ export async function start() {
   app.get('/health', () => ({
     backend,
     model: process.env.AGENT_MODEL || (backend === 'api' ? 'claude-opus-5-5' : 'Claude'),
-    ready: backend === 'claude-cli' || hasKey,
+    ready: backend === 'claude-cli' || backend === 'guide' || hasKey,
+    guide: true,
+    degraded,
   }));
 
   return app.listen(PORTS.agent);

@@ -81,6 +81,24 @@ export function createPerks(file) {
     state.seeded = true;
     save();
   }
+  // The first-order promo: a platform NFT coupon that works only while the user has no completed order.
+  if (!state.first_order_seeded) {
+    addCoupon({
+      id: 'cpn_first_order',
+      title: 'პირველი შეკვეთა: −10%',
+      title_en: 'First order: 10% off',
+      scope: 'platform',
+      merchant_id: null,
+      kind: 'percent',
+      value: 10,
+      min_spend_gel: 30,
+      first_order_only: true,
+      expires_at: days(60),
+      source: 'promo',
+    });
+    state.first_order_seeded = true;
+    save();
+  }
 
   // ---- reading ----
   const heldPoints = () => Object.values(state.holds).reduce((sum, h) => sum + (h.points || 0), 0);
@@ -92,6 +110,8 @@ export function createPerks(file) {
     return card && card.status === 'active' ? Math.max(0, round(card.balance_gel - heldGift(code))) : 0;
   };
   const coupon = (id) => state.coupons[id] || null;
+  /** Orders that went all the way (bank-verified capture or escrow released). */
+  const ordersCompleted = () => Object.keys(state.accruals).length;
 
   /** Why this coupon cannot be put on a new cart, or null. Chain-independent part only. */
   function couponUnavailable(id) {
@@ -100,6 +120,7 @@ export function createPerks(file) {
     if (c.status === 'redeemed') return { ka: 'კუპონი უკვე გამოყენებულია და დამწვარია', en: 'the coupon was already redeemed and burned' };
     if (c.status === 'held') return { ka: 'კუპონი სხვა გადახდაზეა დაკავებული', en: 'the coupon is held by another payment' };
     if (c.status !== 'active') return { ka: 'კუპონის NFT საფულეს ჯერ არ დაუდასტურებია', en: 'the coupon NFT is not activated by the wallet yet' };
+    if (c.first_order_only && ordersCompleted() > 0) return { ka: 'ეს კუპონი მხოლოდ პირველ შეკვეთაზე მოქმედებს', en: 'this coupon works on the first order only' };
     return null;
   }
 
@@ -221,6 +242,7 @@ export function createPerks(file) {
       coupons: Object.values(state.coupons),
       gift_cards: Object.values(state.gift_cards).map((card) => ({ ...card, available_gel: giftAvailable(card.code) })),
       points: { balance: state.points.balance, available: pointsAvailable(), lifetime: state.points.lifetime, tier, history: state.points.history.slice(0, 12) },
+      orders_completed: ordersCompleted(),
       holds: state.holds,
     };
   }
@@ -245,6 +267,7 @@ export function createPerks(file) {
     couponFromPoints,
     update,
     holdOf: (id) => state.holds[id] || null,
+    ordersCompleted,
     view,
   };
 }

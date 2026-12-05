@@ -265,6 +265,16 @@ export function validateMandate(mandate) {
   }
   if (Number.isNaN(Date.parse(mandate.valid_until))) problems.push('valid_until must be a date');
   if (!['tbc-card', 'solana-devnet'].includes(mandate.payment_rail)) problems.push('payment_rail must be tbc-card or solana-devnet');
+  // Favourite shops: a preference the agent searches first, never a rule. Each must be an allowed shop.
+  if (mandate.preferred_merchants != null) {
+    if (!Array.isArray(mandate.preferred_merchants) || mandate.preferred_merchants.some((id) => !mandate.allowed_merchants?.includes(id))) {
+      problems.push('preferred_merchants must list allowed shops only');
+    }
+  }
+  // A scheduled run: the time the user set it for, shown with the mandate.
+  if (mandate.scheduled != null && (typeof mandate.scheduled !== 'object' || Number.isNaN(Date.parse(mandate.scheduled.run_at)))) {
+    problems.push('scheduled.run_at must be a date');
+  }
   if (mandate.gift != null) {
     const gift = mandate.gift;
     for (const key of ['recipientName', 'recipientPhone', 'recipientAddress']) {

@@ -6,6 +6,14 @@
   "city_en": "Tbilisi",
   "delivery_fee": 5,
   "free_delivery_from": 200,
+  "return_days": 30,
+  "return_policy": {
+    "ka": "30 დღე დასაბრუნებლად, თუ ნივთი სრულ კომპლექტშია. დაზიანებული ან დაკარგული ამანათი ყოველთვის ბრუნდება.",
+    "en": "30 days to return a complete item. A damaged or lost parcel is always refunded."
+  },
+  "sponsored": [
+    "EL-ANKER-Q30"
+  ],
   "products": [
     {
       "sku": "EL-JBL-T520",

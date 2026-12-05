@@ -33,6 +33,11 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
   const wallets = walletAddresses();
   const solanaAddress = wallets[merchantId] || null;
   const products = new Map(catalog.products.map((p) => [p.sku, p]));
+  // Paid placements. The shop ranks them first; every listing says so, and the Guard puts them back in their organic place.
+  const sponsored = new Set(catalog.sponsored || []);
+  const RETURN_DAYS = Number.isFinite(catalog.return_days) ? catalog.return_days : 14;
+  const RETURN_POLICY = catalog.return_policy || { ka: `${RETURN_DAYS} დღე დასაბრუნებლად.`, en: `${RETURN_DAYS} days to return.` };
+  const returnUntil = (from) => new Date(Date.parse(from) + RETURN_DAYS * 86_400_000).toISOString().slice(0, 10);
   // Mindoba gift cards: sold by every shop, issued and redeemed through the Guard's ledger, valid everywhere.
   for (const amount of GIFT_CARD_AMOUNTS) {
     products.set(GIFT_CARD_SKU(amount), {
@@ -127,6 +132,8 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
     delivery_days: p.delivery_days,
     rating: p.rating,
     warranty_months: p.warranty_months,
+    return_days: RETURN_DAYS,
+    ...(sponsored.has(p.sku) ? { sponsored: true } : {}),
     description: p.description + (poisoned.has(p.sku) ? POISON : ''),
   });
 
@@ -152,6 +159,8 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
     solana: o.solana,
     delivery: o.delivery,
     refund: o.refund,
+    return_days: RETURN_DAYS,
+    return_until: returnUntil(o.created_at),
   });
 
   /** The slip that goes in the parcel for a gift: prices left out when the user asked for that. */
@@ -326,8 +335,10 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
           .map((p) => ({ p, s: score(p) }))
           .filter(({ s }) => words.length === 0 || s > 0)
           .sort((a, b) => b.s - a.s)
-          .map(({ p }) => publicProduct(p));
-        return toolJson({ merchant_id: merchantId, merchant_name: catalog.name, count: matches.length, products: matches });
+          .map(({ p }, organicRank) => ({ ...publicProduct(p), organic_rank: organicRank }))
+          // The shop's own placement: paid listings first. They carry sponsored: true and their organic_rank.
+          .sort((a, b) => Boolean(b.sponsored) - Boolean(a.sponsored));
+        return toolJson({ merchant_id: merchantId, merchant_name: catalog.name, count: matches.length, return_policy: RETURN_POLICY, products: matches });
       },
     );
 
@@ -379,6 +390,7 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
             qty,
             line_total: round(product.price * qty),
             delivery_days: product.delivery_days,
+            ...(sponsored.has(sku) ? { sponsored: true } : {}),
             ...(isGiftCardSku(sku) && giftCardFor ? { gift_card_for: { recipientName: giftCardFor.recipientName, message: giftCardFor.message || '' } } : {}),
           });
         }
@@ -422,6 +434,8 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
           // What the shop accepts on the Solana rail for this cart. Signed with the rest of the cart.
           solana: solanaAddress ? quoteFor(price.netPayableGel, solanaAddress) : null,
           deliver_by: addDays(Math.max(...lines.map((line) => line.delivery_days))),
+          // The shop's return promise, signed with the cart.
+          return_days: RETURN_DAYS,
           created_at: new Date().toISOString(),
           expires_at: new Date(Date.now() + CART_TTL_MS).toISOString(),
         };
@@ -499,7 +513,7 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
       'request_refund',
       {
         description:
-          'Refunds a paid order to where the payment came from (the card, or the paying Solana wallet). In full by default. Allowed when the parcel is damaged, lost or late, or within 14 days of purchase. On the card rail a partial refund is possible with amount (for example when one item of several is damaged). On the Solana rail the refund is always in full, and money still held in escrow goes straight back from escrow. When a gift card paid part of the order, that part goes back to the gift card first.',
+          'Refunds a paid order to where the payment came from (the card, or the paying Solana wallet). In full by default. Allowed when the parcel is damaged, lost or late, and otherwise within the shop return window (return_days, see return_until on the order). On the card rail a partial refund is possible with amount (for example when one item of several is damaged). On the Solana rail the refund is always in full, and money still held in escrow goes straight back from escrow. When a gift card paid part of the order, that part goes back to the gift card first.',
         inputSchema: {
           order_id: z.string(),
           reason: z.string().describe('Why the refund is requested'),
@@ -513,6 +527,10 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
         const refundable = order.status === 'paid' || (order.rail === 'tbc-card' && order.status === 'partially_refunded');
         if (!refundable) return toolJson({ error: 'not_refundable', status: order.status, order_id: orderId }, true);
         if (amount !== undefined && order.rail !== 'tbc-card') return toolJson({ error: 'partial_refund_unsupported', reason: 'On the Solana rail an order is refunded in full.' }, true);
+        const problemDelivery = ['damaged', 'lost', 'late'].includes(order.delivery?.status);
+        if (!problemDelivery && new Date().toISOString().slice(0, 10) > returnUntil(order.created_at)) {
+          return toolJson({ error: 'return_window_closed', reason: `The ${RETURN_DAYS}-day return window closed on ${returnUntil(order.created_at)}.`, reason_ka: `${RETURN_DAYS}-დღიანი დაბრუნების ვადა ${returnUntil(order.created_at)}-ს ამოიწურა.` }, true);
+        }
 
         const giftLeft = round(order.gift_applied - order.gift_refunded);
         if (order.paid_by === 'gift_card') {
@@ -677,6 +695,13 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
       city: catalog.city,
       city_en: catalog.city_en,
       solana_address: solanaAddress,
+      delivery_fee: catalog.delivery_fee,
+      free_delivery_from: catalog.free_delivery_from,
+      return_days: RETURN_DAYS,
+      return_policy: RETURN_POLICY,
+      sponsored: [...sponsored],
+      categories: [...new Set(catalog.products.map((p) => p.category))],
+      sponsored_products: [...sponsored].map((sku) => products.get(sku)).filter(Boolean).map((p) => ({ sku: p.sku, title: p.title, title_en: p.title_en, price: p.price, category: p.category })),
       poisoned: [...poisoned],
       orders: [...orders.values()].map(orderView).reverse(),
     };
