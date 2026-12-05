@@ -18,7 +18,7 @@ import { createApp, HttpError, call, readBody, INTERNAL_HEADER } from '../../sha
 import { sign, sha256, loadPrivateKey, loadInternalToken, newId } from '../../shared/crypto.mjs';
 import { loadWallet, walletAddresses, approveDelegate, revokeDelegate, readDelegation, mandateAnchorMemo, gelToUnits, DELEGATED, formatUnits, approveCouponNft, explorerTx } from '../../shared/solana.mjs';
 import { railAmountOf } from '../../shared/perks.mjs';
-import { draftMandate } from '../../shared/draft.mjs';
+import { draftMandate, searchWords, matchScore } from '../../shared/draft.mjs';
 
 const firstLine = (error) => String(error?.message || error).split(/\r?\n/)[0];
 
@@ -367,6 +367,108 @@ export async function start() {
       ticking = false;
     }
   }, 15_000).unref();
+
+  // ---- Price watch: "buy it when it drops under N ₾". Signed now, bought by the agent when the price fits ----
+  const watchesFile = path.join(DATA_DIR, 'watches.json');
+  let watches = [];
+  try {
+    watches = JSON.parse(fs.readFileSync(watchesFile, 'utf8'));
+  } catch {
+    watches = [];
+  }
+  const saveWatches = () => fs.writeFileSync(watchesFile, JSON.stringify(watches, null, 2));
+
+  /** The cheapest matching offer, counted with delivery, so a triggered run never needs a second approval. */
+  async function bestOffer(watch) {
+    const shops = await shopsInfo();
+    const words = searchWords(watch.query || watch.text);
+    const offers = [];
+    for (const shop of shops.filter((s) => s.online && watch.terms.allowed_merchants.includes(s.id))) {
+      const listed = await call(`${url(shop.id)}/admin/catalog`).catch(() => null);
+      for (const p of listed?.data?.products || []) {
+        if (p.stock < 1 || !watch.terms.allowed_categories.includes(p.category)) continue;
+        const score = words.length ? matchScore(p, words) : 1;
+        if (score === 0) continue;
+        const delivery = p.price >= shop.free_delivery_from ? 0 : shop.delivery_fee;
+        offers.push({ sku: p.sku, title: p.title, title_en: p.title_en, merchant_id: shop.id, price: p.price, list_price: p.list_price, delivery, landed: Math.round((p.price + delivery) * 100) / 100, score });
+      }
+    }
+    const top = Math.max(0, ...offers.map((o) => o.score));
+    return offers.filter((o) => o.score === top).sort((a, b) => a.landed - b.landed)[0] || null;
+  }
+
+  app.get('/api/watches', () => ({ watches: [...watches].reverse() }));
+
+  app.post('/api/watches', async (req) => {
+    const { text, query, max_price: maxPrice, form, lang } = req.body;
+    if (!String(text || '').trim()) throw new HttpError(400, 'text_required', 'What should the agent watch?');
+    if (!(Number(maxPrice) > 0)) throw new HttpError(400, 'max_price_invalid', 'max_price must be a positive number');
+    if (!form || !Array.isArray(form.allowed_categories) || !Array.isArray(form.allowed_merchants)) throw new HttpError(400, 'form_required', 'The mandate terms are required');
+    const consent = { type: 'PriceWatch', id: newId('wch'), text: String(text).slice(0, 300), query: String(query || '').slice(0, 120), max_price: Number(maxPrice), terms: form, lang: lang === 'en' ? 'en' : 'ka', created_at: new Date().toISOString() };
+    const watch = { ...consent, status: 'watching', signature: sign(consent, userKey), checked_at: null, best: null, hit: null };
+    watch.best = await bestOffer(watch);
+    watch.checked_at = new Date().toISOString();
+    watches.push(watch);
+    saveWatches();
+    return watch;
+  });
+
+  app.post('/api/watches/:id/cancel', (req) => {
+    const watch = watches.find((w) => w.id === req.params.id);
+    if (!watch) throw new HttpError(404, 'watch_not_found', req.params.id);
+    watch.status = 'cancelled';
+    saveWatches();
+    return watch;
+  });
+
+  // Sandbox: the best matching shop puts the product on sale just under the watch price, to show the trigger.
+  app.post('/api/watches/:id/simulate-drop', async (req) => {
+    const watch = watches.find((w) => w.id === req.params.id && w.status === 'watching');
+    if (!watch) throw new HttpError(404, 'watch_not_found', req.params.id);
+    const best = await bestOffer(watch);
+    if (!best) throw new HttpError(409, 'nothing_to_drop', 'No matching product in the allowed shops');
+    const price = Math.max(1, Math.floor((watch.max_price - best.delivery) * 0.97));
+    forward(await call(`${url(best.merchant_id)}/admin/price`, { method: 'POST', body: { sku: best.sku, price: Math.min(price, best.price) } }));
+    return checkWatch(watch);
+  });
+
+  async function checkWatch(watch) {
+    const best = await bestOffer(watch);
+    watch.best = best;
+    watch.checked_at = new Date().toISOString();
+    if (watch.status === 'watching' && best && best.landed <= watch.max_price) {
+      watch.status = 'triggered';
+      const hit = { at: new Date().toISOString(), ...best };
+      watch.hit = hit;
+      try {
+        const created = await createMandate({ ...watch.terms, intent: watch.terms.intent || watch.text, scheduled: { schedule_id: watch.id, run_at: hit.at } });
+        hit.mandate_id = created.mandate.id;
+        hit.session_id = created.session_id;
+        const title = watch.lang === 'en' ? best.title_en || best.title : best.title;
+        const message =
+          watch.lang === 'en'
+            ? `Price watch: ${title} is now ${best.price} GEL (${best.landed} GEL with delivery), within my limit of ${watch.max_price} GEL. Buy the best matching offer now. My request was: ${watch.text}`
+            : `ფასის მონიტორინგი: ${title} ახლა ${best.price} ლარია (მიწოდებით ${best.landed} ლარი), ჩემს ${watch.max_price}-ლარიან ზღვარში. იყიდე საუკეთესო შესაფერისი ვარიანტი. ჩემი მოთხოვნა იყო: ${watch.text}`;
+        forward(await call(`${url('agent')}/sessions/${created.session_id}/messages`, { method: 'POST', body: { text: message, scheduled: true, lang: watch.lang, guide_text: watch.query || watch.text } }));
+      } catch (error) {
+        watch.status = 'failed';
+        hit.error = firstLine(error);
+      }
+    }
+    saveWatches();
+    return watch;
+  }
+
+  let watching = false;
+  setInterval(async () => {
+    if (watching) return;
+    watching = true;
+    try {
+      for (const watch of watches.filter((w) => w.status === 'watching')) await checkWatch(watch);
+    } finally {
+      watching = false;
+    }
+  }, 10_000).unref();
 
   app.post('/api/mandates/:id/revoke', async (req) => {
     const revocation = { mandate_id: req.params.id, revoked_at: new Date().toISOString() };

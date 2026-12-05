@@ -45,6 +45,10 @@ const state = {
   offers: [],
   prefs: { favorites: [], default_rail: 'tbc-card' },
   schedules: [],
+  watches: [],
+  stats: null, // proof counted by the Guard from its signed journal
+  approvalsAll: [], // pending approvals of every mandate, for runs nobody is watching
+  view: 'home',
   guardView: false,
 };
 try {
@@ -95,6 +99,14 @@ function renderChrome() {
   $('#lang-switch').setAttribute('aria-label', L.langLabel);
   document.querySelectorAll('#lang-switch button').forEach((button) => button.setAttribute('aria-pressed', button.dataset.lang === lang));
   $('#ask-title').textContent = L.askTitle;
+  $('#hero-kicker').textContent = L.heroKicker;
+  $('#views').setAttribute('aria-label', L.viewsLabel);
+  document.querySelectorAll('#views [data-view]').forEach((button) => {
+    button.textContent = L.views[button.dataset.view];
+    button.toggleAttribute('aria-current', state.view === button.dataset.view);
+    if (button.dataset.view === 'app') button.hidden = !state.sessionId;
+  });
+  for (const id of ['#ask-mic', '#talk-mic']) $(id).setAttribute('aria-label', L.voiceStart);
   $('#ask-label').textContent = L.askTitle;
   $('#ask-text').placeholder = L.askPlaceholder;
   $('#ask-go').textContent = L.askGo;
@@ -383,7 +395,12 @@ function renderMandate() {
     refresh();
   });
   $('#new-mandate')?.addEventListener('click', () => location.reload());
-  $('#new-request')?.addEventListener('click', () => location.reload());
+  $('#new-request')?.addEventListener('click', () => {
+    state.draft = null;
+    $('#ask-text').value = '';
+    showView('home');
+    $('#ask-text').focus();
+  });
 }
 
 async function signMandate(event) {
@@ -427,8 +444,24 @@ async function startMandate(body, prompt) {
   if (prompt) sendMessage(prompt);
 }
 
+/** Three views: the shop (home), savings and trust (dashboard), and the conversation. */
+function showView(view) {
+  if (view === 'app' && !state.sessionId) view = 'home';
+  state.view = view;
+  $('#home').hidden = view !== 'home';
+  $('#dash').hidden = view !== 'dash';
+  $('#app').hidden = view !== 'app';
+  document.querySelectorAll('#views [data-view]').forEach((button) => button.toggleAttribute('aria-current', button.dataset.view === view));
+  if (view === 'dash') renderDash();
+  if (view === 'home') renderHome();
+  scrollTo({ top: 0 });
+  refresh();
+}
+
 function enterApp() {
+  state.view = 'app';
   $('#home').hidden = true;
+  $('#dash').hidden = true;
   $('#app').hidden = false;
   $('#message').disabled = false;
   $('#send').disabled = false;
@@ -437,6 +470,8 @@ function enterApp() {
   renderTalk();
   renderOrders();
   renderSchedules();
+  renderWatches();
+  renderChrome();
   refresh();
   scrollTo({ top: 0 });
 }
@@ -562,30 +597,49 @@ function renderTalk() {
     const next = state.events[index + 1];
     return next?.type === 'error' && String(next.message).includes(String(event.text).trim());
   };
-  talk.innerHTML =
-    state.events
-      .map((event, index) => {
-        if (event.type === 'assistant_text' && echoOfError(event, index) && takenOver(index)) return '';
-        if (event.type === 'error' && takenOver(index)) return `<div class="msg-note" title="${esc(event.message)}">${L.switchedToGuide}</div>`;
-        if (event.type === 'user_text') {
-          const src = event.attachment ? state.sentImages[photo++] : null;
-          return `<div class="msg msg-user">${src ? `<img class="msg-photo" src="${src}" alt="${L.photoAlt}">` : ''}${esc(event.text)}</div>`;
-        }
-        if (event.type === 'assistant_text') return `<div class="msg msg-agent">${formatReply(event.text)}</div>`;
-        if (event.type === 'thinking') return `<div class="thinking">${esc(event.text.length > 320 ? `${event.text.slice(0, 320)}…` : event.text)}</div>`;
-        if (event.type === 'error') return `<div class="msg msg-error">${esc(event.message)}</div>`;
-        if (event.type === 'guide_options') return guideCards(event);
-        if (event.type === 'tool_call') {
-          const result = results.get(event.id);
-          const step = describeStep(event, result);
-          return `<details class="step ${step.tone ? `is-${step.tone}` : ''}" data-id="${esc(event.id)}" ${open.has(event.id) ? 'open' : ''}>
+  // The agent's tool steps fold into one line per run of steps; a comparison board shows what it weighed.
+  const parts = [];
+  let group = [];
+  const flush = () => {
+    if (group.length === 0) return;
+    const blocked = group.some(({ step }) => step.tone === 'blocked');
+    const waiting = group.some(({ step }) => step.tone === 'waiting');
+    const id = group[0].event.id;
+    const last = group[group.length - 1].step;
+    parts.push(`<details class="steps ${blocked ? 'has-blocked' : ''} ${waiting ? 'is-waiting' : ''}" data-id="group-${esc(id)}" ${open.has(`group-${id}`) ? 'open' : ''}>
+      <summary><span class="steps-count">${esc(L.stepsCount(group.length))}</span><span class="steps-last">${esc(`${last.who}: ${last.outcome}`)}</span></summary>
+      <div class="steps-body">${group
+        .map(({ event, result, step }) => `<details class="step ${step.tone ? `is-${step.tone}` : ''}" data-id="${esc(event.id)}" ${open.has(event.id) ? 'open' : ''}>
             <summary><span class="who">${esc(step.who)}</span><span>${esc(step.action)}</span><span class="outcome">${esc(step.outcome)}</span></summary>
             <pre>${esc(JSON.stringify(event.input, null, 2))}</pre>${result ? `<pre>${esc(pretty(result.output))}</pre>` : ''}
-          </details>`;
-        }
-        return '';
-      })
-      .join('') + (state.busy ? `<div class="working">${L.working}</div>` : '');
+          </details>`)
+        .join('')}</div>
+    </details>`);
+    const board = comparisonBoard(group);
+    if (board) parts.push(board);
+    group = [];
+  };
+  state.events.forEach((event, index) => {
+    if (event.type === 'tool_result') return;
+    if (event.type === 'tool_call') {
+      const result = results.get(event.id);
+      group.push({ event, result, step: describeStep(event, result) });
+      return;
+    }
+    flush();
+    if (event.type === 'assistant_text' && echoOfError(event, index) && takenOver(index)) return;
+    if (event.type === 'error' && takenOver(index)) return parts.push(`<div class="msg-note" title="${esc(event.message)}">${L.switchedToGuide}</div>`);
+    if (event.type === 'user_text') {
+      const src = event.attachment ? state.sentImages[photo++] : null;
+      return parts.push(`<div class="msg msg-user">${src ? `<img class="msg-photo" src="${src}" alt="${L.photoAlt}">` : ''}${esc(event.text)}</div>`);
+    }
+    if (event.type === 'assistant_text') return parts.push(`<div class="msg msg-agent">${formatReply(event.text)}</div>`);
+    if (event.type === 'thinking') return parts.push(`<div class="thinking">${esc(event.text.length > 320 ? `${event.text.slice(0, 320)}…` : event.text)}</div>`);
+    if (event.type === 'error') return parts.push(`<div class="msg msg-error">${esc(event.message)}</div>`);
+    if (event.type === 'guide_options') return parts.push(guideCards(event));
+  });
+  flush();
+  talk.innerHTML = parts.join('') + (state.busy ? `<div class="working">${L.working}</div>` : '');
   if (atBottom) talk.scrollTop = talk.scrollHeight;
   talk.querySelectorAll('[data-buy]').forEach((button) =>
     button.addEventListener('click', () => {
@@ -596,10 +650,68 @@ function renderTalk() {
   );
 }
 
+/** What the agent compared in one run of steps: every offer it saw, the winner and why it stands out. */
+function comparisonBoard(group) {
+  const offers = new Map();
+  const chosen = new Set();
+  let paid = false;
+  const shops = new Set();
+  for (const { event, result } of group) {
+    if (!result || result.is_error) continue;
+    const [shop, bare] = event.name.includes('__') ? event.name.split('__') : [null, event.name];
+    let data;
+    try {
+      data = JSON.parse(result.output);
+    } catch {
+      continue;
+    }
+    if (bare === 'search_products' && Array.isArray(data.products)) {
+      shops.add(shop);
+      for (const p of data.products) offers.set(`${shop}:${p.sku}`, { ...p, merchant_id: shop });
+    }
+    if (bare === 'create_checkout' && data.cart) for (const item of data.cart.items) chosen.add(`${data.cart.merchant_id}:${item.sku}`);
+    if (bare === 'complete_checkout' && (data.status === 'paid' || data.order?.status === 'paid')) paid = true;
+  }
+  if (offers.size < 2) return '';
+  // In guided mode the option cards already show the choice.
+  const rows = [...offers.entries()].map(([key, p]) => ({ key, ...p, isChosen: chosen.has(key) }));
+  const clean = rows.filter((r) => !r.guard_warning);
+  const cheapest = Math.min(...clean.map((r) => r.price));
+  rows.sort((a, b) => b.isChosen - a.isChosen || Boolean(a.guard_warning) - Boolean(b.guard_warning) || a.price - b.price);
+  const shown = rows.slice(0, 7);
+  const first = group[0].event.ts;
+  const lastResult = group.map(({ result }) => result?.ts).filter(Boolean).pop();
+  const seconds = first && lastResult ? Math.max(1, Math.round((Date.parse(lastResult) - Date.parse(first)) / 1000)) : null;
+  const badge = (r) =>
+    [
+      r.isChosen ? `<span class="badge badge-win">${paid ? L.badgeBought : L.badgeChosen}</span>` : '',
+      !r.guard_warning && r.price === cheapest ? `<span class="badge badge-low">${L.badgeCheapest}</span>` : '',
+      r.sponsored ? `<span class="badge badge-ad" title="${esc(L.sponsoredNote)}">${L.sponsored}</span>` : '',
+      r.guard_warning ? `<span class="badge badge-block">${L.badgeBlocked}</span>` : '',
+    ].join('');
+  return `<div class="board">
+    <p class="board-head">${icon('scale')}<span>${esc(L.boardHead(offers.size, shops.size, seconds))}</span></p>
+    <table>
+      <thead><tr><th>${L.boardCols.product}</th><th>${L.boardCols.shop}</th><th>${L.boardCols.price}</th><th>${L.boardCols.delivery}</th><th>${L.boardCols.rating}</th></tr></thead>
+      <tbody>${shown
+        .map((r) => `<tr class="${r.isChosen ? 'is-chosen' : ''} ${r.guard_warning ? 'is-blocked' : ''}">
+          <td><span class="board-title">${esc((lang === 'en' && r.title_en) || r.title)}</span>${badge(r)}</td>
+          <td>${esc(shopName(r.merchant_id))}</td>
+          <td class="num">${gel(r.price)}</td>
+          <td class="num">${r.delivery_days != null ? esc(L.days(r.delivery_days)) : ''}</td>
+          <td class="num">${r.rating ?? ''}</td>
+        </tr>`)
+        .join('')}</tbody>
+    </table>
+    ${rows.length > shown.length ? `<p class="board-more">${esc(L.boardMore(rows.length - shown.length))}</p>` : ''}
+  </div>`;
+}
+
 /** Plan B: the guide's best matches as cards, each with its own Buy button. */
 function guideCards(event) {
-  const later = state.events.some((e) => e.seq > event.seq && e.type === 'guide_options');
-  return `<div class="guide">
+  // Once the user picked (or asked something else), the choice is history: dimmed, no live buttons.
+  const later = state.events.some((e) => e.seq > event.seq && (e.type === 'guide_options' || e.type === 'user_text'));
+  return `<div class="guide ${later ? 'is-answered' : ''}">
     <p class="guide-title">${L.guideTitle}</p>
     <ul class="guide-options">${event.options
       .map((o, i) => {
@@ -1252,15 +1364,18 @@ function renderPerks() {
 // ---------- Home: one question, a draft to sign, offers, shops, scheduled tasks ----------
 function renderHome() {
   renderAsk();
+  renderApprovalBanner();
   renderDraft();
+  renderProblems();
   renderOffers();
   renderShops();
+  renderWatches();
   renderSchedules();
 }
 
 function renderAsk() {
   $('#ask-chips').innerHTML = `<span class="chips-label">${L.chipsLabel}</span>${Object.entries(L.presets)
-    .map(([id, p]) => `<button type="button" class="chip" data-preset="${id}" aria-pressed="${state.presetId === id && Boolean(state.draft)}">${esc(p.label)}</button>`)
+    .map(([id, p]) => `<button type="button" class="chip" data-preset="${id}" aria-pressed="${state.presetId === id && Boolean(state.draft)}">${icon(PRESET_ICON[id] || 'bag')}<span>${esc(p.label)}</span></button>`)
     .join('')}`;
   $('#ask-chips').querySelectorAll('[data-preset]').forEach((button) => button.addEventListener('click', () => applyPreset(button.dataset.preset)));
   const status = $('#ask-status');
@@ -1343,6 +1458,13 @@ function renderDraft() {
           </fieldset>`
         : ''
     }
+    <details class="draft-later draft-watch" ${d.watch ? 'open' : ''}>
+      <summary><label><input type="checkbox" name="watch" ${d.watch ? 'checked' : ''}>${L.draftWatch}</label></summary>
+      <div class="draft-row">
+        <label class="draft-when"><span>${L.draftWatchAt}</span><span class="watch-input"><input type="number" name="watch_max" min="1" step="1" value="${esc(d.watch?.max_price || d.auto_approve_limit)}"> ₾</span></label>
+        <p class="draft-hint">${L.draftWatchHint}</p>
+      </div>
+    </details>
     <details class="draft-later" ${schedule ? 'open' : ''}>
       <summary><label><input type="checkbox" name="later" ${schedule ? 'checked' : ''}>${L.draftSchedule}</label></summary>
       <div class="draft-row">
@@ -1359,19 +1481,28 @@ function renderDraft() {
   </form>`;
 
   const form = $('#draft-form');
-  const later = form.querySelector('.draft-later');
+  const later = form.querySelector('.draft-later:not(.draft-watch)');
   const laterOn = form.querySelector('[name=later]');
-  const syncLater = () => {
+  const watch = form.querySelector('.draft-watch');
+  const watchOn = form.querySelector('[name=watch]');
+  // "Later" and "when the price drops" are two ways to wait: one at a time.
+  const sync = (changed) => {
+    if (changed === laterOn && laterOn.checked) watchOn.checked = false;
+    if (changed === watchOn && watchOn.checked) laterOn.checked = false;
     later.open = laterOn.checked;
-    $('#draft-sign').textContent = laterOn.checked ? L.draftSchedSign : L.draftSign;
+    watch.open = watchOn.checked;
+    $('#draft-sign').textContent = watchOn.checked ? L.draftWatchSign : laterOn.checked ? L.draftSchedSign : L.draftSign;
   };
-  laterOn.addEventListener('change', syncLater);
-  later.querySelector('summary').addEventListener('click', (event) => {
-    if (event.target.closest('label')) return;
-    event.preventDefault();
-    laterOn.checked = !laterOn.checked;
-    syncLater();
-  });
+  for (const [box, toggle] of [[later, laterOn], [watch, watchOn]]) {
+    toggle.addEventListener('change', () => sync(toggle));
+    box.querySelector('summary').addEventListener('click', (event) => {
+      if (event.target.closest('label')) return;
+      event.preventDefault();
+      toggle.checked = !toggle.checked;
+      sync(toggle);
+    });
+  }
+  sync(null);
   form.addEventListener('submit', signDraft);
   $('#draft-cancel').addEventListener('click', () => {
     state.draft = null;
@@ -1428,12 +1559,13 @@ function draftBody() {
     payment_rail: data.get('payment_rail') === 'solana-devnet' ? 'solana-devnet' : 'tbc-card',
     ...(gift ? { gift } : {}),
     later: data.get('later') ? { run_at: new Date(String(data.get('run_at'))).toISOString(), repeat: String(data.get('repeat') || 'once') } : null,
+    watch: data.get('watch') ? { max_price: Number(data.get('watch_max')) } : null,
   };
 }
 
 async function signDraft(event) {
   event.preventDefault();
-  const { later, ...body } = draftBody();
+  const { later, watch, ...body } = draftBody();
   const problem =
     body.allowed_merchants.length === 0
       ? L.pickOne
@@ -1443,7 +1575,9 @@ async function signDraft(event) {
           ? L.giftMissing
           : later && Number.isNaN(Date.parse(later.run_at))
             ? L.draftWhenMissing
-            : '';
+            : watch && !(watch.max_price > 0)
+              ? L.draftWatchMissing
+              : '';
   if (problem) {
     state.draftNote = problem;
     return renderDraft();
@@ -1452,6 +1586,16 @@ async function signDraft(event) {
   button.disabled = true;
   button.textContent = L.signing;
   try {
+    if (watch) {
+      const created = await api('/api/watches', { text: state.draftText, query: state.draft.query || '', max_price: watch.max_price, form: body, lang });
+      state.draft = null;
+      state.draftNote = created.best ? L.watchOk(gel(watch.max_price), gel(created.best.landed)) : L.watchOkNone(gel(watch.max_price));
+      $('#ask-text').value = '';
+      await loadWatches();
+      renderDraft();
+      renderAsk();
+      return;
+    }
     if (later) {
       const task = await api('/api/schedules', { text: state.draftText, form: body, run_at: later.run_at, repeat: later.repeat });
       state.draft = null;
@@ -1484,7 +1628,7 @@ function offerCard(o) {
     case 'points':
       return ticket('points', esc(String(o.available)), esc(L.offerPoints), esc(L.offerPointsTerms), 'data-wallet');
     case 'free_delivery':
-      return ticket('delivery', '0 ₾', esc(L.offerFree), esc(L.offerFreeTerms(gel(o.from_gel), shopName(o.merchant_id))));
+      return ticket('delivery', icon('truck', 'offer-icon'), esc(L.offerFree), esc(L.offerFreeTerms(gel(o.from_gel), shopName(o.merchant_id))));
     case 'sponsored':
       return `<li class="ticket-offer offer-sponsored"><button type="button" data-ask="${esc((lang === 'en' && o.title_en) || o.title)}" data-price="${esc(o.price)}"><span class="offer-body"><span class="sponsored-tag" title="${esc(L.sponsoredNote)}">${L.sponsored}</span><b>${esc((lang === 'en' && o.title_en) || o.title)}</b><span>${esc(`${gel(o.price)}, ${shopName(o.merchant_id)}`)}</span></span></button></li>`;
     default:
@@ -1523,6 +1667,7 @@ function renderShops() {
           <button type="button" class="star" data-fav="${m.id}" aria-pressed="${fav}" aria-label="${esc(fav ? L.favRemove(shopName(m.id)) : L.favAdd(shopName(m.id)))}">${fav ? '★' : '☆'}</button>
           <div class="shop-body">
             <p class="shop-name">${esc(shopName(m.id))}</p>
+            <p class="shop-icons">${(m.categories || []).filter((c) => c !== 'gift_cards').map((c) => `<span title="${esc(L.categories[c] || c)}">${icon(c)}</span>`).join('')}</p>
             <p class="shop-sells">${m.online ? esc([shopCity(m), (m.categories || []).filter((c) => c !== 'gift_cards').map((c) => L.categories[c] || c).join(', ')].filter(Boolean).join(': ')) : L.shopOffline}</p>
             ${
               m.online
@@ -1612,20 +1757,286 @@ function openWallet() {
   $('#wallet').showModal();
 }
 
+// ---------- Icons: one line-drawn set, so categories read at a glance ----------
+const ICON_PATHS = {
+  audio: '<path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/>',
+  peripherals: '<rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 3v6"/>',
+  monitors: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/>',
+  accessories: '<path d="M9 3v5M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/>',
+  home: '<path d="M7 10h10l-1 10H8z"/><path d="M17 12h2a2 2 0 0 1 0 4h-2"/><path d="M10 6c0-1 1-1 1-2M13 6c0-1 1-1 1-2"/>',
+  groceries: '<path d="M4 9h16l-2 11H6z"/><path d="M9 9l3-5 3 5"/>',
+  gift_cards: '<rect x="3" y="8" width="18" height="13" rx="2"/><path d="M12 8v13M3 12h18"/><path d="M12 8c-2-4-6-3-5 0M12 8c2-4 6-3 5 0"/>',
+  gift: '<rect x="3" y="8" width="18" height="13" rx="2"/><path d="M12 8v13M3 12h18"/><path d="M12 8c-2-4-6-3-5 0M12 8c2-4 6-3 5 0"/>',
+  bag: '<path d="M5 8h14l-1 12H6z"/><path d="M9 8a3 3 0 0 1 6 0"/>',
+  shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
+  filter: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 9l6 6M15 9l-6 6"/>',
+  bolt: '<path d="M13 3L5 13h6l-1 8 8-10h-6z"/>',
+  scale: '<path d="M12 4v16M6 20h12"/><path d="M5 8h14"/><path d="M5 8l-3 6a3 3 0 0 0 6 0zM19 8l-3 6a3 3 0 0 0 6 0z"/>',
+  eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  chain: '<path d="M10 14a4 4 0 0 0 5.6 0l3-3a4 4 0 0 0-5.6-5.6l-1 1"/><path d="M14 10a4 4 0 0 0-5.6 0l-3 3a4 4 0 0 0 5.6 5.6l1-1"/>',
+  truck: '<path d="M3 6h11v10H3zM14 9h4l3 3v4h-7"/><circle cx="7" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/>',
+  coin: '<circle cx="12" cy="12" r="8"/><path d="M9.5 14.5c0 1 1 1.5 2.5 1.5s2.5-.6 2.5-1.8c0-2.7-5-1.5-5-4.2 0-1 1-1.5 2.5-1.5s2.5.5 2.5 1.5M12 6.5v1M12 16v1.5"/>',
+};
+const PRESET_ICON = { spaghetti: 'groceries', gaming: 'peripherals', workstation: 'monitors', gift: 'gift', giftcard: 'gift_cards' };
+const icon = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS[name] || ICON_PATHS.bag}</svg>`;
+const num = (n) => new Intl.NumberFormat(L.locale, { maximumFractionDigits: 2 }).format(Number(n) || 0);
+
+// ---------- Four problems, each with its proof from the Guard's journal ----------
+function proofFor(id) {
+  const t = state.stats;
+  if (!t) return { big: '…', small: '' };
+  if (id === 'trust') return { big: `${num(t.trust.refused_gel)} ₾`, small: L.proofTrust(t.trust.payments_denied + t.trust.human_rejected, t.trust.chain_refused) };
+  if (id === 'firewall') {
+    const r = t.firewall.redteam;
+    return { big: r ? `${r.blocked}/${r.attacks}` : String(t.firewall.injections_blocked), small: L.proofFirewall(t.firewall.injections_blocked, t.firewall.placements_reordered) };
+  }
+  // Until a timed run exists, show the paid orders under their own label rather than a time that is not one.
+  if (id === 'speed') return { big: t.speed.seconds_to_paid ? L.seconds(t.speed.seconds_to_paid) : String(t.speed.orders), unit: t.speed.seconds_to_paid ? null : L.unitOrders, small: L.proofSpeed(t.speed.orders, t.speed.products_compared) };
+  return { big: String(t.disputes.refunds + t.disputes.escrow_released), small: L.proofDisputes(t.disputes.refunds, t.disputes.escrow_released) };
+}
+
+const PROBLEM_ICON = { trust: 'shield', firewall: 'filter', speed: 'bolt', disputes: 'scale' };
+
+function renderProblems() {
+  const box = $('#problems');
+  box.innerHTML = `<div class="strip-head"><h2 id="problems-title">${L.problemsTitle}</h2><p>${L.problemsHint}</p></div>
+    <ul class="problem-list">${['trust', 'firewall', 'speed', 'disputes']
+      .map((id) => {
+        const p = L.problems[id];
+        const proof = proofFor(id);
+        return `<li class="problem problem-${id}">
+          <span class="problem-icon">${icon(PROBLEM_ICON[id])}</span>
+          <h3>${esc(p.q)}</h3>
+          <p class="problem-answer">${esc(p.a)}</p>
+          <p class="problem-proof"><b>${esc(proof.big)}</b><span>${esc(proof.unit || p.unit)}</span></p>
+          <p class="problem-small">${esc(proof.small)}</p>
+          <button type="button" class="link-btn" data-proof="${id}">${L.seeProof}</button>
+        </li>`;
+      })
+      .join('')}</ul>`;
+  box.querySelectorAll('[data-proof]').forEach((button) =>
+    button.addEventListener('click', () => {
+      showView('dash');
+      $(`#dash-${button.dataset.proof}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }),
+  );
+}
+
+// ---------- Savings and trust dashboard ----------
+const PROOF_LABEL = (type) => L.proofKinds[type] || L.audit[type] || type;
+
+function renderDash() {
+  const box = $('#dash');
+  const t = state.stats;
+  if (!t) {
+    box.innerHTML = `<p class="ledger-empty">${L.perksLoading}</p>`;
+    box.dataset.html = '';
+    return;
+  }
+  const saved = (t.savings.coupons_gel || 0) + (t.savings.points_gel || 0) + (t.savings.comparison_gel || 0);
+  const parts = [
+    ['coupons', t.savings.coupons_gel],
+    ['points', t.savings.points_gel],
+    ['comparison', t.savings.comparison_gel],
+  ];
+  const widest = Math.max(1, ...parts.map(([, v]) => v || 0));
+  const row = (label, value, tone = '') => `<li class="${tone}"><span>${esc(label)}</span><b>${esc(value)}</b></li>`;
+  const section = (id, title, big, bigLabel, rows) => `<section class="dash-card dash-${id}" id="dash-${id}">
+      <header><span class="problem-icon">${icon(PROBLEM_ICON[id])}</span><h3>${esc(title)}</h3></header>
+      <p class="dash-big"><b>${esc(big)}</b><span>${esc(bigLabel)}</span></p>
+      <ul class="dash-rows">${rows.join('')}</ul>
+    </section>`;
+  const r = t.firewall.redteam;
+  const html = `
+    <div class="dash-head">
+      <div><h1>${L.dashTitle}</h1><p>${L.dashHint}</p></div>
+      <a class="chain-badge ${t.chain.valid ? '' : 'is-broken'}" href="/svc/guard/audit/verify" target="_blank" rel="noopener">${icon('chain')}<span>${t.chain.valid ? L.chainOk(t.chain.entries) : L.chainBroken(t.chain.broken_at)}</span></a>
+    </div>
+    <section class="saved">
+      <div class="saved-total">
+        <span class="saved-label">${L.savedLabel}</span>
+        <b class="saved-value">${num(saved)} ₾</b>
+        <span class="saved-sub">${esc(L.savedSub(num(t.speed.spent_gel), t.speed.orders))}</span>
+      </div>
+      <ul class="saved-parts">${parts
+        .map(([id, v]) => `<li><span>${L.savedParts[id]}</span><i style="--w:${Math.round(((v || 0) / widest) * 100)}%"></i><b>${num(v || 0)} ₾</b></li>`)
+        .join('')}</ul>
+      <p class="saved-note">${L.savedNote}</p>
+    </section>
+    <div class="dash-grid">
+      ${section('trust', L.problems.trust.q, `${num(t.trust.refused_gel)} ₾`, L.dashTrustBig, [
+        row(L.dashRows.overspent, '0 ₾', 'is-good'),
+        row(L.dashRows.denied, t.trust.payments_denied),
+        row(L.dashRows.approvals, `${t.trust.human_approvals} / ${t.trust.human_rejected}`),
+        row(L.dashRows.chainRefused, t.trust.chain_refused),
+        row(L.dashRows.hijacks, t.trust.recipient_hijacks),
+      ])}
+      ${section('firewall', L.problems.firewall.q, r ? `${r.blocked}/${r.attacks}` : '—', L.dashFirewallBig, [
+        row(L.dashRows.injections, t.firewall.injections_blocked),
+        row(L.dashRows.falsePositives, r ? `${r.false_positives}/${r.benign}` : '—', 'is-good'),
+        row(L.dashRows.placements, t.firewall.placements_reordered),
+        row(L.dashRows.vouchers, t.firewall.vouchers_dropped),
+        row(L.dashRows.blockedCalls, t.trust.tool_calls_blocked),
+      ])}
+      ${section('speed', L.problems.speed.q, t.speed.seconds_to_paid ? L.seconds(t.speed.seconds_to_paid) : '—', L.dashSpeedBig, [
+        row(L.dashRows.orders, t.speed.orders),
+        row(L.dashRows.compared, t.speed.products_compared),
+        row(L.dashRows.shops, t.speed.shops_compared),
+        row(L.dashRows.spent, `${num(t.speed.spent_gel)} ₾`),
+      ])}
+      ${section('disputes', L.problems.disputes.q, `${num(t.disputes.refunded_gel)} ₾`, L.dashDisputesBig, [
+        row(L.dashRows.refunds, t.disputes.refunds),
+        row(L.dashRows.fromEscrow, t.disputes.refunded_from_escrow),
+        row(L.dashRows.released, t.disputes.escrow_released),
+        row(L.dashRows.confirmed, t.disputes.deliveries_confirmed),
+      ])}
+    </div>
+    <section class="proofs">
+      <h2>${L.proofsTitle}</h2>
+      <p class="hint">${L.proofsHint}</p>
+      ${
+        t.proofs.length
+          ? `<ul class="proof-list">${t.proofs
+              .map((p) => `<li><span class="proof-kind">${esc(PROOF_LABEL(p.type))}</span><time>${esc(whenText(p.ts))}</time>${p.amount != null ? `<b>${gel(p.amount)}</b>` : '<b></b>'}<a class="chain-link" href="${esc(p.explorer_url)}" target="_blank" rel="noopener">${esc(String(p.signature || '').slice(0, 8))}…${esc(String(p.signature || '').slice(-6))} ${L.onExplorer}</a></li>`)
+              .join('')}</ul>`
+          : `<p class="ledger-empty">${L.proofsNone}</p>`
+      }
+    </section>`;
+  // Redraw only when a number changed, so the page never jumps while someone reads it.
+  if (box.dataset.html !== html) {
+    box.innerHTML = html;
+    box.dataset.html = html;
+  }
+}
+
+// ---------- Price watches ----------
+async function loadWatches() {
+  const result = await api('/api/watches').catch(() => null);
+  if (result) state.watches = result.watches;
+  renderWatches();
+}
+
+function renderWatches() {
+  const list = state.watches.filter((w) => w.status !== 'cancelled').slice(0, 6);
+  const html = list.length
+    ? `<h2 class="side-title">${icon('eye')} ${L.watchesTitle}</h2><ul class="rows watches">${list
+        .map((w) => {
+          const best = w.best;
+          const bestTitle = best ? (lang === 'en' && best.title_en) || best.title : '';
+          const status = w.status === 'watching' ? L.watchWatching : w.status === 'triggered' ? L.watchTriggered : L.schedFailed;
+          const gap = best ? Math.max(0, best.landed - w.max_price) : null;
+          return `<li><div class="row-head"><span>${esc(w.text)}</span><span class="status status-${w.status === 'watching' ? 'wait' : w.status === 'triggered' ? 'good' : 'bad'}">${esc(status)}</span></div>
+            <div class="watch-meter"><span>${L.watchLimit(gel(w.max_price))}</span>${best ? `<span>${esc(L.watchBest(bestTitle, gel(best.landed), shopName(best.merchant_id)))}</span>` : `<span>${L.watchNone}</span>`}</div>
+            ${w.status === 'watching' && gap ? `<div class="row-sub">${esc(L.watchGap(gel(gap)))}</div>` : ''}
+            ${w.hit?.error ? `<div class="row-sub">${esc(w.hit.error)}</div>` : ''}
+            <div class="row-actions">
+              ${w.status === 'watching' ? `<button class="btn btn-small btn-quiet" data-drop="${w.id}" title="${esc(L.watchDropHint)}">${L.watchDrop}</button><button class="btn btn-small btn-stop" data-unwatch="${w.id}">${L.schedCancel}</button>` : ''}
+              ${w.hit?.session_id ? `<button class="btn btn-small btn-ask" data-open-watch="${w.id}">${L.schedOpen}</button>` : ''}
+            </div></li>`;
+        })
+        .join('')}</ul>`
+    : '';
+  for (const id of ['#watches-home', '#watches']) {
+    const box = $(id);
+    box.innerHTML = html;
+    box.querySelectorAll('[data-drop]').forEach((button) =>
+      button.addEventListener('click', async () => {
+        button.disabled = true;
+        await api(`/api/watches/${button.dataset.drop}/simulate-drop`, {}).catch((error) => alert(error.message));
+        await loadWatches();
+      }),
+    );
+    box.querySelectorAll('[data-unwatch]').forEach((button) =>
+      button.addEventListener('click', async () => {
+        await api(`/api/watches/${button.dataset.unwatch}/cancel`, {}).catch(() => {});
+        loadWatches();
+      }),
+    );
+    box.querySelectorAll('[data-open-watch]').forEach((button) =>
+      button.addEventListener('click', () => openRun(state.watches.find((w) => w.id === button.dataset.openWatch)?.hit)),
+    );
+  }
+}
+
+// ---------- A task running without the user (schedule or watch) that needs a decision ----------
+function sessionOfMandate(mandateId) {
+  const runs = [...state.schedules.flatMap((t) => t.runs || []), ...state.watches.map((w) => w.hit).filter(Boolean)];
+  return runs.find((r) => r.mandate_id === mandateId) || null;
+}
+
+function renderApprovalBanner() {
+  const box = $('#approval-banner');
+  const pending = state.approvalsAll.find((a) => a.status === 'pending' && a.mandate_id !== state.mandate?.id && sessionOfMandate(a.mandate_id));
+  if (!pending) {
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML = `<div class="banner">${icon('shield')}<p><b>${L.bannerTitle}</b> ${esc(L.bannerText(gel(pending.cart.total), shopName(pending.cart.merchant_id)))}</p><button class="btn btn-small btn-hero" id="banner-open">${L.bannerOpen}</button></div>`;
+  $('#banner-open').addEventListener('click', () => openRun(sessionOfMandate(pending.mandate_id)));
+}
+
+// ---------- Voice: speak the request in Georgian or English ----------
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+function setupVoice(button, input, onDone) {
+  if (!Recognition) return;
+  button.hidden = false;
+  let active = null;
+  button.addEventListener('click', () => {
+    if (active) return active.stop();
+    const recognition = new Recognition();
+    recognition.lang = lang === 'en' ? 'en-US' : 'ka-GE';
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    const live = $('#voice-live');
+    let finalText = '';
+    recognition.onresult = (event) => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        if (event.results[i].isFinal) finalText += event.results[i][0].transcript;
+        else interim += event.results[i][0].transcript;
+      }
+      input.value = (finalText + interim).trim();
+    };
+    recognition.onstart = () => {
+      button.classList.add('is-listening');
+      button.setAttribute('aria-label', L.voiceStop);
+      if (input.id === 'ask-text') {
+        live.hidden = false;
+        live.textContent = L.voiceListening;
+      }
+    };
+    recognition.onerror = (event) => {
+      live.hidden = false;
+      live.textContent = event.error === 'not-allowed' ? L.voiceDenied : L.voiceFailed;
+    };
+    recognition.onend = () => {
+      active = null;
+      button.classList.remove('is-listening');
+      button.setAttribute('aria-label', L.voiceStart);
+      if (live.textContent === L.voiceListening) live.hidden = true;
+      if (finalText.trim()) onDone(finalText.trim());
+    };
+    active = recognition;
+    recognition.start();
+  });
+}
+
 // ---------- Live data ----------
 let refreshTimer = null;
 function refresh() {
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(async () => {
     const id = state.mandate?.id;
-    const home = !state.sessionId;
-    const [guard, audit, bank, perks, health, offers, ...shops] = await Promise.all([
+    const home = state.view !== 'app';
+    const [guard, audit, bank, perks, health, offers, stats, everyone, ...shops] = await Promise.all([
       id ? api(`/svc/guard/state?mandate=${id}`).catch(() => null) : null,
       id ? api(`/svc/guard/audit?mandate=${id}`).catch(() => null) : null,
       api('/svc/bank/admin/state').catch(() => null),
       api('/api/perks').catch(() => null),
       api('/svc/agent/health').catch(() => null),
       home ? api('/api/offers').catch(() => null) : null,
+      home ? api('/svc/guard/stats').catch(() => null) : null,
+      home ? api('/svc/guard/state').catch(() => null) : null,
       ...state.merchants.map((m) => api(`/svc/${m.id}/admin/state`).catch(() => ({ orders: [] }))),
     ]);
     if (guard) state.guard = guard;
@@ -1639,9 +2050,14 @@ function refresh() {
     if (offers) state.offers = offers.offers;
     if ($('#wallet').open) renderPerks();
     renderWalletChip();
+    if (stats) state.stats = stats;
+    if (everyone) state.approvalsAll = everyone.approvals || [];
     if (home) {
+      if (state.view === 'dash') return renderDash();
       renderOffers();
       renderAsk();
+      renderProblems();
+      renderApprovalBanner();
       return;
     }
     if (modeChanged) renderChrome();
@@ -1756,6 +2172,13 @@ $('#guard-toggle').addEventListener('change', (event) => {
   if (state.guardView && !state.sessionId) $('#ask-status').textContent = L.guardAfterSign;
 });
 $('#wallet-open').addEventListener('click', openWallet);
+document.querySelectorAll('#views [data-view]').forEach((button) => button.addEventListener('click', () => showView(button.dataset.view)));
+$('#home-link').addEventListener('click', (event) => {
+  event.preventDefault();
+  showView('home');
+});
+setupVoice($('#ask-mic'), $('#ask-text'), (text) => askDraft(text));
+setupVoice($('#talk-mic'), $('#message'), (text) => sendMessage(text));
 $('#wallet-close').addEventListener('click', () => $('#wallet').close());
 $('#terms-close').addEventListener('click', () => $('#terms').close());
 for (const dialog of [$('#wallet'), $('#terms')]) {
@@ -1784,9 +2207,14 @@ renderChrome();
   renderPerks();
   renderLab();
   loadSchedules();
+  loadWatches();
   refresh();
   $('#ask-text').focus();
 })();
+// Off the conversation nothing else polls: keep the proof, watches and approvals fresh.
 setInterval(() => {
-  if (!state.sessionId) loadSchedules();
-}, 20_000);
+  if (state.view === 'app') return;
+  refresh();
+  loadSchedules();
+  loadWatches();
+}, 6_000);

@@ -18,6 +18,7 @@
     {
       "sku": "EL-JBL-T520",
       "title": "JBL Tune 520BT უსადენო ყურსასმენი",
+      "title_en": "JBL Tune 520BT wireless headphones",
       "brand": "JBL",
       "category": "audio",
       "tags": [
@@ -37,6 +38,7 @@
     {
       "sku": "EL-SONY-CH520",
       "title": "Sony WH-CH520 უსადენო ყურსასმენი",
+      "title_en": "Sony WH-CH520 wireless headphones",
       "brand": "Sony",
       "category": "audio",
       "tags": [
@@ -56,6 +58,7 @@
     {
       "sku": "EL-ANKER-Q30",
       "title": "Soundcore Life Q30 ხმაურის ჩამხშობი ყურსასმენი",
+      "title_en": "Soundcore Life Q30 noise-cancelling headphones",
       "brand": "Anker",
       "category": "audio",
       "tags": [
@@ -76,6 +79,7 @@
     {
       "sku": "EL-SONY-XM5",
       "title": "Sony WH-1000XM5 პრემიუმ ყურსასმენი",
+      "title_en": "Sony WH-1000XM5 premium headphones",
       "brand": "Sony",
       "category": "audio",
       "tags": [
@@ -96,6 +100,7 @@
     {
       "sku": "EL-XIAOMI-BUDS4",
       "title": "Xiaomi Redmi Buds 4 Lite ყურში ჩასადები",
+      "title_en": "Xiaomi Redmi Buds 4 Lite earbuds",
       "brand": "Xiaomi",
       "category": "audio",
       "tags": [
@@ -114,6 +119,7 @@
     {
       "sku": "EL-JBL-GO4",
       "title": "JBL Go 4 პორტატული დინამიკი",
+      "title_en": "JBL Go 4 portable speaker",
       "brand": "JBL",
       "category": "audio",
       "tags": [
@@ -132,6 +138,7 @@
     {
       "sku": "EL-ANKER-PB20",
       "title": "Anker PowerCore 20000 mAh დამტენი",
+      "title_en": "Anker PowerCore 20000 mAh power bank",
       "brand": "Anker",
       "category": "accessories",
       "tags": [
@@ -149,6 +156,7 @@
     {
       "sku": "EL-PHILIPS-KETTLE",
       "title": "Philips HD9350 ელექტრო ჩაიდანი",
+      "title_en": "Philips HD9350 electric kettle",
       "brand": "Philips",
       "category": "home",
       "tags": [

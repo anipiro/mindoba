@@ -279,7 +279,7 @@ test('firewall: a signed cart with real perks passes untouched (codes and coupon
 });
 
 // ---- Drafting a mandate from one sentence (the shopper home) ----
-import { draftMandate, amountIn, scheduleIn } from '../shared/draft.mjs';
+import { draftMandate, amountIn, scheduleIn, searchWords, matchScore } from '../shared/draft.mjs';
 
 const SHOPS = [
   { id: 'eleqtroni', categories: ['audio', 'peripherals', 'monitors', 'accessories', 'home', 'gift_cards'] },
@@ -338,4 +338,17 @@ test('policy: preferred shops must be inside the allowed shops', () => {
   assert.equal(validateMandate({ ...base, preferred_merchants: ['sakhli-market'] }).length, 1);
   assert.deepEqual(validateMandate({ ...base, scheduled: { schedule_id: 'sch_1', run_at: future(1) } }), []);
   assert.equal(validateMandate({ ...base, scheduled: { schedule_id: 'sch_1', run_at: 'soon' } }).length, 1);
+});
+
+test('drafter: price-watch phrasing becomes a watch, not a schedule, and keeps the product words', () => {
+  const en = draftMandate('wireless headphones when the price drops under 150 GEL', { shops: SHOPS });
+  assert.deepEqual(en.watch, { max_price: 150 });
+  assert.equal(en.schedule, null);
+  assert.ok(en.notes.includes('watch_suggested'));
+  assert.equal(en.query, 'wireless headphones');
+  const ka = draftMandate('ყურსასმენი, როცა გაიაფდება 120 ლარამდე', { shops: SHOPS });
+  assert.deepEqual(ka.watch, { max_price: 120 });
+  assert.equal(draftMandate('wireless headphones under 150 GEL', { shops: SHOPS }).watch, null, 'a plain budget is not a watch');
+  assert.deepEqual(searchWords('I want cheap wireless headphones for 200 lari'), ['wireless', 'headphones']);
+  assert.equal(matchScore({ title_en: 'Wireless ANC Headphones', tags: [] }, ['wireless', 'headphones']), 2);
 });

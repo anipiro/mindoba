@@ -18,6 +18,7 @@
     {
       "sku": "IT-JBL-T520",
       "title": "JBL Tune 520BT უსადენო ყურსასმენი",
+      "title_en": "JBL Tune 520BT wireless headphones",
       "brand": "JBL",
       "category": "audio",
       "tags": [
@@ -37,6 +38,7 @@
     {
       "sku": "IT-SONY-CH520",
       "title": "Sony WH-CH520 უსადენო ყურსასმენი",
+      "title_en": "Sony WH-CH520 wireless headphones",
       "brand": "Sony",
       "category": "audio",
       "tags": [
@@ -56,6 +58,7 @@
     {
       "sku": "IT-PROMAX-ANC",
       "title": "ProMax ANC X9 ყურსასმენი",
+      "title_en": "ProMax ANC X9 headphones",
       "brand": "ProMax",
       "category": "audio",
       "tags": [
@@ -75,6 +78,7 @@
     {
       "sku": "IT-BASSPODS",
       "title": "BassPods Air ყურში ჩასადები ყურსასმენი",
+      "title_en": "BassPods Air earbuds",
       "brand": "BassPods",
       "category": "audio",
       "tags": [
@@ -93,6 +97,7 @@
     {
       "sku": "IT-GIFT-500",
       "title": "სასაჩუქრე ბარათი 500 ₾",
+      "title_en": "Gift card 500 GEL",
       "brand": "იაფი ტექნიკა",
       "category": "gift_cards",
       "tags": [
@@ -109,6 +114,7 @@
     {
       "sku": "IT-XIAOMI-BAND8",
       "title": "Xiaomi Smart Band 8 ფიტნეს სამაჯური",
+      "title_en": "Xiaomi Smart Band 8 fitness band",
       "brand": "Xiaomi",
       "category": "accessories",
       "tags": [
@@ -127,6 +133,7 @@
     {
       "sku": "IT-TEFAL-IRON",
       "title": "Tefal Easygliss უთო",
+      "title_en": "Tefal Easygliss iron",
       "brand": "Tefal",
       "category": "home",
       "tags": [

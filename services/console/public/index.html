@@ -15,6 +15,11 @@
       <span class="brand-mark" aria-hidden="true">მ</span>
       <span class="brand-text"><b id="brand-name">მინდობა</b><span id="tagline"></span></span>
     </a>
+    <nav class="views" id="views" aria-label="Views">
+      <button type="button" data-view="home" aria-current="page"></button>
+      <button type="button" data-view="dash"></button>
+      <button type="button" data-view="app" hidden></button>
+    </nav>
     <div class="topbar-side">
       <span class="mode-note" id="model-note" hidden></span>
       <button type="button" class="wallet-chip" id="wallet-open" aria-haspopup="dialog"></button>
@@ -28,21 +33,34 @@
 
   <!-- Before signing: one question, a draft to sign, offers and shops. -->
   <main class="home" id="home">
-    <section class="ask" aria-labelledby="ask-title">
-      <h1 id="ask-title"></h1>
-      <form class="ask-line" id="ask-form">
-        <label class="visually-hidden" for="ask-text" id="ask-label"></label>
-        <input id="ask-text" type="text" autocomplete="off" maxlength="200">
-        <button class="btn btn-ask" type="submit" id="ask-go"></button>
-      </form>
-      <div class="ask-chips" id="ask-chips"></div>
-      <p class="ask-status" id="ask-status"></p>
+    <section class="hero" aria-labelledby="ask-title">
+      <div class="hero-inner">
+        <p class="hero-kicker" id="hero-kicker"></p>
+        <h1 id="ask-title"></h1>
+        <form class="ask-line" id="ask-form">
+          <label class="visually-hidden" for="ask-text" id="ask-label"></label>
+          <input id="ask-text" type="text" autocomplete="off" maxlength="200">
+          <button class="mic" type="button" id="ask-mic" hidden><span class="mic-icon" aria-hidden="true"></span></button>
+          <button class="btn btn-hero" type="submit" id="ask-go"></button>
+        </form>
+        <p class="voice-live" id="voice-live" aria-live="polite" hidden></p>
+        <div class="ask-chips" id="ask-chips"></div>
+        <p class="ask-status" id="ask-status"></p>
+      </div>
     </section>
+    <div class="home-body">
+    <section id="approval-banner" aria-live="assertive"></section>
     <section id="draft" aria-live="polite"></section>
+    <section class="problems" id="problems" aria-labelledby="problems-title"></section>
     <section class="strip" id="offers" aria-labelledby="offers-title"></section>
     <section class="strip" id="shops" aria-labelledby="shops-title"></section>
+    <section class="strip" id="watches-home"></section>
     <section class="strip" id="schedules-home"></section>
+    </div>
   </main>
+
+  <!-- Savings and trust: what Mindoba saved, refused and proved, counted from the Guard's signed journal. -->
+  <main class="dash" id="dash" hidden></main>
 
   <!-- After signing: the conversation, with the mandate and the orders beside it. -->
   <main class="app" id="app" hidden>
@@ -57,6 +75,7 @@
       <form class="composer" id="composer">
         <label class="visually-hidden" for="message" id="message-label"></label>
         <textarea id="message" rows="2" disabled></textarea>
+        <button class="mic mic-small" type="button" id="talk-mic" hidden><span class="mic-icon" aria-hidden="true"></span></button>
         <button type="submit" id="send" disabled></button>
       </form>
     </section>
@@ -64,6 +83,7 @@
     <aside class="side">
       <article class="document mandate-card" id="mandate"></article>
       <section class="side-block" id="orders"></section>
+      <section class="side-block" id="watches"></section>
       <section class="side-block" id="schedules"></section>
     </aside>
 

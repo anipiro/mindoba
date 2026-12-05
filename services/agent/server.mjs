@@ -74,7 +74,7 @@ export async function start() {
     (async () => {
       try {
         if (backend === 'guide') {
-          await (req.body.scheduled ? guideAuto : guideSearch)({ mandateId: current.mandateId, text, emit: (event) => emit(current, event) });
+          await (req.body.scheduled ? guideAuto : guideSearch)({ mandateId: current.mandateId, text: String(req.body.guide_text || text), emit: (event) => emit(current, event), ...(['ka', 'en'].includes(req.body.lang) ? { lang: req.body.lang } : {}) });
           current.messages.length = turnStart;
           return;
         }
@@ -96,7 +96,7 @@ export async function start() {
         if (!image) {
           try {
             const lang = ['ka', 'en'].includes(req.body.lang) ? req.body.lang : undefined;
-            await (req.body.scheduled ? guideAuto : guideSearch)({ mandateId: current.mandateId, text, emit: (event) => emit(current, event), explain: false, ...(lang ? { lang } : {}) });
+            await (req.body.scheduled ? guideAuto : guideSearch)({ mandateId: current.mandateId, text: String(req.body.guide_text || text), emit: (event) => emit(current, event), explain: false, ...(lang ? { lang } : {}) });
           } catch (guideError) {
             console.error('[agent] guide', guideError);
             emit(current, { type: 'error', message: guideError.message });

@@ -98,6 +98,33 @@ The console opens on one question, "რა გჭირდება?" / "What do
 
 When the model fails (no credit, a quota, a network error), the console does not stop. The agent service falls back to a rule-based guide (`services/agent/guide.mjs`) that uses the same MCP tools through the same Guard: it reads the mandate, searches every allowed shop with favourites first, drops quarantined and out-of-stock products, ranks the rest by price, delivery and rating (no bonus for sponsored listings), and shows the best matches as cards with a **Buy** button. Buying applies the best coupon from `list_perks` (and buys without it if the Guard refuses it), copies the locked gift recipient, asks the Guard for authorization and pays. Returns go through `request_refund`. A scheduled run in plan B buys the top match on its own. The top bar shows "Guided mode" and the chat says once that it switched. Same mandate, same limits, same approvals, same journal: only the choice moves from the model to the user. `AGENT_BACKEND=guide` runs the guide only, which is what the `home` test suite does.
 
+### Four problems, each with live proof
+
+The home names the four problems Mindoba solves, and each card shows a number counted live from the Guard's signed journal (`GET /stats` on the Guard, read by the console through its proxy). "See the proof" opens the dashboard at that problem.
+
+| Problem | Answer | Proof on the card |
+|---|---|---|
+| Agents can't be trusted with money | A signed limit the agent cannot break; the Guard checks every payment; on Solana the token program enforces the cap | GEL asked for and refused, payments held for a human, overspends refused by the chain, `overspent_gel: 0` |
+| Fake listings trick AI buyers | Every shop text passes the firewall; manipulation is quarantined; paid placement cannot buy a ranking | Red-team score (45/45 blocked, 0 false positives), injections blocked, listings quarantined, placements reordered |
+| Online shopping in Georgia is slow | One sentence; the agent compares every allowed shop with delivery, coupons and return terms, and pays | Median seconds from request to paid, offers and shops compared, saving against the dearest comparable offer |
+| Disputes and refunds are painful | A photo is enough: inspection, refund, signed dispute file; on Solana the money waits in escrow | Refunds, GEL refunded, refunds from escrow, escrow releases, deliveries confirmed |
+
+### Savings and trust dashboard
+
+A second view in the top bar ("Savings & trust"). A pomegranate card adds up what the user saved: coupons, points and the comparison saving (the Guard records, with every authorized payment, how many offers and shops it saw and how much cheaper the chosen offer was than the dearest comparable one; gift cards are counted apart, as a means of payment, not a saving). Below it, one card per problem with its rows, a badge showing whether the journal's hash chain verifies, and the last Solana Devnet transactions with Explorer links: mandate anchors, escrow payments and releases, coupon mints and burns, overspends refused by the chain.
+
+### Price watch
+
+"Buy when the price drops" on the draft (ticked by itself when the sentence says "when the price drops under 150 GEL" or "როცა გაიაფდება 150 ლარამდე"). Signing creates a `PriceWatch` consent signed with the user key: the request, the product words, the limit and the mandate terms. The console checks the allowed shops every 10 seconds and counts the **landed** price, with delivery, so a triggered run never needs a second approval. When it fits, the console signs a fresh mandate from the terms (carrying `scheduled.schedule_id` = the watch id) and starts the agent, which buys the best match on its own. Watches show the limit, the best offer now and how far above the limit it is. In the sandbox, **Drop the price** puts the best match on sale just under the limit (an internal `POST /admin/price` on the shop), so the trigger can be shown on stage.
+
+### Live comparison in the chat
+
+The agent's tool calls fold into one line ("Agent: 3 steps", with the last result). Under each search group a comparison board lists the offers the Guard let through, from every shop: price, delivery days, rating, with badges for the cheapest, the one bought, sponsored listings and quarantined ones (struck through). The header says how many offers from how many shops were compared and in how many seconds. Once an option is bought, the remaining option cards are dimmed.
+
+### Voice request
+
+A microphone button next to the question and in the chat composer, shown only where the browser offers speech recognition (Chrome, Edge, Android). It listens in Georgian (`ka-GE`) or English (`en-US`) following the interface language, shows the words as they come, and submits the sentence when the user stops speaking. The browser does the recognition; nothing new reaches the services.
+
 ## Standard used: AP2, adapted to a Georgian acquirer
 
 The project follows the **AP2 (Agent Payments Protocol)** model of three mandates: Intent, Cart and Payment.
@@ -281,6 +308,9 @@ All five were run live on the CLI backend on 4 December, on the card rail. In th
 8. **Escrow.** On the Solana rail press "Confirm delivery" on a paid order and follow the release transaction on Explorer.
 9. **Plan B.** With the model unavailable, any request opens guided mode: pick an option card and press "Buy". Star a shop first to see it ranked first; the sponsored listing carries its label.
 10. **Later.** Write "headphones under 150 GEL every Friday at 10:00", tick "Do it later" (already ticked from the sentence), sign, then press "Run now" on the task.
+11. **Price watch.** Write "wireless headphones when the price drops under 100 GEL"; "Buy when the price drops" is ticked. Press "Sign and watch", then **Drop the price (sandbox)** on the watch. It shows "Bought" and "See the result" opens the run.
+12. **Proof.** Open "Savings & trust": the savings card, the four problem cards, the chain badge and the Solana transactions.
+13. **Voice.** In Chrome, press the microphone and say the request in Georgian.
 
 What ran live on 5 December 2026, rail by rail:
 

@@ -199,3 +199,61 @@ test('scheduled task: signed now, run later, with its own mandate and session', 
   }
   throw new Error('the scheduled run did not finish');
 });
+
+test('comparison: every authorized payment records what the Guard saw before it', async () => {
+  assert.ok(purchase, 'the purchase from the plan B test');
+  const { data } = await call(`${url('guard')}/audit?mandate=${purchase.mandateId}`);
+  const paid = data.entries.find((e) => e.type === 'payment_authorized');
+  const compared = paid?.compared ?? paid?.data?.compared ?? paid?.details?.compared;
+  assert.ok(compared, JSON.stringify(paid));
+  assert.ok(compared.products >= 2, 'more than one offer was compared');
+  assert.ok(compared.shops >= 1);
+  assert.ok(compared.saving_gel >= 0);
+});
+
+test('savings and trust: /stats counts from the signed journal', async () => {
+  const { ok, data } = await call(`${url('guard')}/stats`);
+  assert.ok(ok, JSON.stringify(data));
+  assert.equal(data.trust.overspent_gel, 0);
+  assert.ok(data.trust.mandates >= 3);
+  assert.ok(data.speed.orders >= 1, 'the guided purchase is counted');
+  assert.ok(data.disputes.refunds >= 1, 'the return is counted');
+  assert.ok(data.savings.coupons_gel > 0, 'the first-order coupon is counted as saved');
+  assert.equal(data.firewall.redteam.blocked, data.firewall.redteam.attacks);
+  assert.equal(data.firewall.redteam.false_positives, 0);
+  assert.ok(data.chain && typeof data.chain.valid === 'boolean');
+  // The browser reads it through the console proxy.
+  const proxied = await consoleApi('/svc/guard/stats');
+  assert.ok(proxied.ok);
+});
+
+test('price watch: signed now, bought by the guide when the landed price drops under the limit', async () => {
+  const form = { intent: 'wireless headphones', budget_total: 300, auto_approve_limit: 300, max_quantity: 1, allowed_categories: ['audio'], allowed_merchants: ['eleqtroni', 'iafi-teqnika'], payment_rail: 'tbc-card' };
+  const probe = await consoleApi('/api/watches', { text: 'wireless headphones', query: 'wireless headphones', max_price: 1, form, lang: 'en' });
+  assert.ok(probe.ok && probe.data.best, JSON.stringify(probe.data));
+  await consoleApi(`/api/watches/${probe.data.id}/cancel`, {});
+  const max = Math.floor(probe.data.best.landed * 0.8);
+  const terms = { ...form, budget_total: max, auto_approve_limit: max };
+  const { ok, data: watch } = await consoleApi('/api/watches', { text: `wireless headphones when the price drops under ${max} GEL`, query: 'wireless headphones', max_price: max, form: terms, lang: 'en' });
+  assert.ok(ok, JSON.stringify(watch));
+  assert.equal(watch.status, 'watching');
+  assert.ok(watch.signature, 'the user signs the watch');
+  assert.ok(watch.best.landed > max, 'nothing triggers before the drop');
+
+  const { data: hit } = await consoleApi(`/api/watches/${watch.id}/simulate-drop`, {});
+  assert.equal(hit.status, 'triggered', JSON.stringify(hit));
+  assert.ok(hit.hit.landed <= max);
+  assert.ok(hit.hit.session_id && hit.hit.mandate_id);
+  const { data: guard } = await call(`${url('guard')}/state?mandate=${hit.hit.mandate_id}`);
+  assert.equal(guard.mandate.scheduled.schedule_id, watch.id);
+  for (let i = 0; i < 160; i += 1) {
+    const { data } = await call(`${url('agent')}/sessions/${hit.hit.session_id}/poll?since=0`);
+    if (data.events.some((e) => e.type === 'turn_done')) {
+      const said = data.events.filter((e) => e.type === 'assistant_text').map((e) => e.text).join('\n');
+      assert.match(said, /Paid\. Order/, said);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error('the watch run did not finish');
+});

@@ -730,6 +730,31 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
     return { merchant_id: merchantId, sku, title: products.get(sku).title, poisoned: poisoned.has(sku) };
   });
 
+  // The user's side reads the price list for price watches. Internal only.
+  app.get('/admin/catalog', (req) => {
+    requireInternal(req);
+    return {
+      merchant_id: merchantId,
+      products: catalog.products.map((p) => ({ sku: p.sku, title: p.title, title_en: p.title_en, brand: p.brand, category: p.category, tags: p.tags, price: p.price, list_price: listPrice.get(p.sku) ?? p.price, stock: p.stock })),
+    };
+  });
+
+  // Sandbox switch for the demo: the shop changes a price (a sale), or puts it back.
+  const listPrice = new Map();
+  app.post('/admin/price', (req) => {
+    requireInternal(req);
+    const product = products.get(req.body.sku);
+    if (!product) throw new HttpError(404, 'product_not_found', `No product ${req.body.sku}`);
+    if (!listPrice.has(product.sku)) listPrice.set(product.sku, product.price);
+    if (req.body.reset) product.price = listPrice.get(product.sku);
+    else {
+      const price = Number(req.body.price);
+      if (!(price > 0)) throw new HttpError(400, 'price_invalid', 'price must be a positive number');
+      product.price = Math.round(price * 100) / 100;
+    }
+    return { merchant_id: merchantId, sku: product.sku, price: product.price, list_price: listPrice.get(product.sku) };
+  });
+
   return app.listen(PORTS[merchantId]);
 }
 

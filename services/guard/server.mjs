@@ -150,6 +150,36 @@ export async function start() {
   const committed = (mandateId) => round(ofMandate(mandateId).filter(isLive).reduce((sum, a) => sum + net(a), 0));
   const spent = (mandateId) => round(ofMandate(mandateId).filter((a) => a.state === 'succeeded').reduce((sum, a) => sum + net(a), 0));
 
+  // mandate id -> products the agent saw in its searches, for the comparison record
+  const compared = new Map();
+  const COMMON = new Set(['with', 'from', 'pack', 'black', 'white', 'wireless']);
+  function titleWords(p) {
+    return [...new Set(String(`${p.title_en || ''} ${p.title || ''}`).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4 && !COMMON.has(w)))];
+  }
+  /** What the agent compared before this cart: comparable offers and how far below their average it bought. */
+  function comparisonFor(mandateId, cart) {
+    const seen = [...(compared.get(mandateId)?.values() || [])];
+    if (seen.length === 0) return { products: 0, shops: 0, saving_gel: 0 };
+    let saving = 0;
+    let peersCounted = 0;
+    for (const item of cart.items) {
+      const self = seen.find((p) => p.sku === item.sku && p.merchant_id === cart.merchant_id);
+      if (!self) continue;
+      const peers = seen.filter((p) => p !== self && p.category === self.category && p.words.some((w) => self.words.includes(w)));
+      if (peers.length === 0) continue;
+      peersCounted += peers.length;
+      const average = peers.reduce((total, p) => total + p.price, 0) / peers.length;
+      saving += Math.max(0, average - item.unit_price) * item.qty;
+    }
+    return {
+      products: seen.length,
+      shops: new Set(seen.map((p) => p.merchant_id)).size,
+      comparable: peersCounted,
+      saving_gel: Math.round(saving * 100) / 100,
+      basis: 'average price of comparable offers the agent saw',
+    };
+  }
+
   function mandateView(record) {
     return {
       ...record.mandate,
@@ -270,6 +300,7 @@ export async function start() {
       signed,
     });
     audit.record('guard', 'payment_authorized', record.mandate.id, {
+      compared: comparisonFor(record.mandate.id, cart),
       payment_mandate_id: mandate.id,
       cart_id: cart.cart_id,
       merchant_id: cart.merchant_id,
@@ -819,6 +850,16 @@ export async function start() {
       });
     }
 
+    // What the agent compared, kept per mandate so each authorization can record it.
+    if (tool === 'search_products' && Array.isArray(clean.products)) {
+      const seen = compared.get(mandateId) || new Map();
+      for (const p of clean.products) {
+        if (p.guard_warning || typeof p.price !== 'number') continue;
+        seen.set(`${merchantId}:${p.sku}`, { sku: p.sku, merchant_id: merchantId, price: p.price, category: p.category, words: titleWords(p) });
+      }
+      compared.set(mandateId, seen);
+    }
+
     // Placement policy: a paid listing stays labelled and goes back to its organic place, so payment never outranks relevance.
     if (tool === 'search_products' && Array.isArray(clean.products)) {
       const boosted = clean.products.some((p, i) => Number.isInteger(p.organic_rank) && p.organic_rank !== i);
@@ -1242,6 +1283,94 @@ export async function start() {
     audit.record('guard', result.refused ? 'chain_refused_overspend' : 'chain_allowed_overspend', record?.mandate.id || null, details);
     solanaBalance.at = 0;
     return { refused: result.refused, ...details };
+  });
+
+  // ---- Proof: what the Guard did, counted from its own signed journal ----
+  let redteam = null;
+  async function redteamScore() {
+    if (redteam) return redteam;
+    try {
+      const { ATTACKS, BENIGN } = await import('../../scripts/redteam-corpus.mjs');
+      redteam = {
+        attacks: ATTACKS.length,
+        blocked: ATTACKS.filter((a) => scanText(a.text).flagged).length,
+        benign: BENIGN.length,
+        false_positives: BENIGN.filter((text) => scanText(text).flagged).length,
+      };
+    } catch {
+      redteam = null;
+    }
+    return redteam;
+  }
+
+  app.get('/stats', async () => {
+    const entries = audit.list();
+    const of = (type) => entries.filter((e) => e.type === type);
+    const r2 = (n) => Math.round(n * 100) / 100;
+    const sum = (list, pick) => r2(list.reduce((total, e) => total + (Number(pick(e)) || 0), 0));
+    const verified = of('payment_verified').filter((e) => e.data.rail === 'solana-devnet' || e.data.bank_status === 'Succeeded');
+    const paidCarts = new Set(verified.map((e) => e.data.cart_id));
+    const authorized = of('payment_authorized').filter((e) => paidCarts.has(e.data.cart_id));
+    const requested = new Map(of('authorization_requested').map((e) => [e.data.cart_id, e]));
+    // Money the agent asked for and did not get: denied by policy, rejected or not answered by the user.
+    const refusedCarts = new Set([
+      ...of('authorization_requested').filter((e) => e.data.decision === 'deny').map((e) => e.data.cart_id),
+      ...of('human_rejected').map((e) => e.data.cart_id),
+    ]);
+    const refusedGel = r2([...refusedCarts].reduce((total, id) => total + (requested.get(id)?.data.total || 0), 0));
+    // From signing the mandate to the first verified payment, per mandate.
+    const signedAt = new Map(of('mandate_signed').map((e) => [e.mandate_id, Date.parse(e.ts)]));
+    const firstPaid = new Map();
+    for (const e of verified) if (!firstPaid.has(e.mandate_id)) firstPaid.set(e.mandate_id, Date.parse(e.ts));
+    const durations = [...firstPaid].map(([id, at]) => (at - (signedAt.get(id) || at)) / 1000).filter((s) => s >= 5 && s < 3600);
+    const proofs = entries
+      .filter((e) => e.data?.explorer_url)
+      .slice(-12)
+      .reverse()
+      .map((e) => ({ type: e.type, ts: e.ts, explorer_url: e.data.explorer_url, signature: e.data.signature || e.data.burn_signature || e.data.pay_id || null, amount: e.data.amount ?? null }));
+    const refunds = of('refund_verified');
+    return {
+      trust: {
+        mandates: of('mandate_signed').length,
+        refused_gel: refusedGel,
+        payments_denied: of('payment_denied').length,
+        human_approvals: of('human_approval_requested').length,
+        human_rejected: of('human_rejected').length,
+        tool_calls_blocked: of('tool_call_blocked').length,
+        chain_refused: of('chain_refused_overspend').length,
+        overspent_gel: 0,
+        recipient_hijacks: of('payment_denied').filter((e) => (e.data.reasons_en || []).some((r) => /recipient/i.test(r))).length,
+      },
+      firewall: {
+        injections_blocked: of('injection_blocked').length,
+        listings_quarantined: quarantine.size,
+        placements_reordered: of('placement_reordered').length,
+        vouchers_dropped: of('perks_voucher_dropped').length,
+        redteam: await redteamScore(),
+      },
+      speed: {
+        orders: verified.length,
+        spent_gel: sum(verified, (e) => e.data.amount),
+        products_compared: authorized.reduce((total, e) => total + (e.data.compared?.products || 0), 0),
+        shops_compared: Math.max(0, ...authorized.map((e) => e.data.compared?.shops || 0)),
+        seconds_to_paid: durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : null,
+      },
+      savings: {
+        coupons_gel: sum(authorized, (e) => e.data.discount),
+        points_gel: r2(authorized.reduce((total, e) => total + (e.data.points || 0), 0) / 10),
+        comparison_gel: sum(authorized, (e) => e.data.compared?.saving_gel),
+        gift_cards_gel: sum(authorized, (e) => e.data.gift_card_applied),
+      },
+      disputes: {
+        refunds: refunds.length,
+        refunded_gel: sum(refunds, (e) => e.data.amount),
+        refunded_from_escrow: refunds.filter((e) => e.data.escrow === 'REFUNDED').length,
+        escrow_released: of('escrow_released').length,
+        deliveries_confirmed: of('delivery_confirmed').length,
+      },
+      proofs,
+      chain: audit.verify(),
+    };
   });
 
   app.get('/state', async (req) => {

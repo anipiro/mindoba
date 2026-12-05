@@ -22,6 +22,25 @@ const BUNDLES = [
 const GIFT_WORDS = ['აჩუქე', 'საჩუქრად', 'საჩუქარი', 'ვაჩუქო', 'დაბადების დღე', 'gift for', 'as a gift', 'a gift', 'present for', 'birthday'];
 const SOLANA_WORDS = ['solana', 'სოლანა', 'tgel', 'კრიპტო', 'crypto', 'devnet'];
 const MORE_WORDS = ['ცოტა მეტიც', 'თუ ღირს', 'a bit more', 'if it is worth', 'if worth'];
+const WATCH_WORDS = ['when the price', 'when it drops', 'drops below', 'drops under', 'gets cheaper', 'price drop', 'on sale', 'when it is under', 'როცა გაიაფდება', 'გაიაფდება', 'როცა ჩამოვა', 'ფასი ჩამოვა', 'ფასი დაეცემა', 'ფასდაკლებაზე'];
+
+const STOP = new Set(['need', 'want', 'buy', 'find', 'get', 'for', 'the', 'and', 'with', 'under', 'below', 'max', 'lari', 'gel', 'please', 'some', 'good', 'cheap', 'best', 'new', 'one', 'that', 'this', 'from', 'when', 'price', 'drops', 'gets', 'cheaper', 'sale', 'every', 'friday', 'monday', 'tomorrow', 'daily', 'week',
+  'მინდა', 'მჭირდება', 'მიყიდე', 'მომიძებნე', 'ლარამდე', 'ლარი', 'ლარის', 'კარგი', 'იაფი', 'ახალი', 'ერთი', 'რომ', 'და', 'თუ', 'როცა', 'ფასი', 'გაიაფდება', 'ჩამოვა', 'ყოველ', 'ხვალ']);
+
+/** The words that name the product: "wireless headphones" from "wireless headphones when they drop under 150 GEL". */
+export function searchWords(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 2 && !STOP.has(w) && !/^\d+$/.test(w));
+}
+
+/** How many of the words a product matches; Georgian endings vary, so the first five letters count. */
+export function matchScore(product, words) {
+  const haystack = [product.title, product.title_en, product.brand, product.category, ...(product.tags || [])].join(' ').toLowerCase();
+  return words.filter((w) => haystack.includes(w.slice(0, 5))).length;
+}
 
 const WEEKDAYS = [
   { day: 1, words: ['ორშაბათ', 'monday'] },
@@ -122,8 +141,10 @@ export function draftMandate(text, { shops = [], favorites = [], defaultRail = '
 
   const gift = (has(lower, GIFT_WORDS) || /\bgift\b/.test(lower)) && !categories.includes('gift_cards');
   if (gift) notes.push('gift_needs_recipient');
-  const schedule = scheduleIn(sentence, now);
+  const watch = has(lower, WATCH_WORDS) && amount ? { max_price: amount } : null;
+  const schedule = watch ? null : scheduleIn(sentence, now);
   if (schedule) notes.push('schedule_suggested');
+  if (watch) notes.push('watch_suggested');
 
   return {
     intent: sentence.slice(0, 200) || 'Shopping',
@@ -138,6 +159,8 @@ export function draftMandate(text, { shops = [], favorites = [], defaultRail = '
     valid_days: 7,
     gift_needed: gift,
     schedule,
+    watch,
+    query: searchWords(sentence).join(' '),
     notes,
   };
 }
