@@ -57,6 +57,14 @@
   .proof b { display: block; font: 700 17pt/1.1 var(--serif); color: var(--stamp-deep); }
   .proof span { font-size: 8.6pt; color: var(--soft); }
   .limits { border-left: 1mm solid #e2a52b; background: #fdf6e3; border-radius: 0 3mm 3mm 0; padding: 3.5mm 4.5mm; font-size: 9.6pt; }
+  .rails { font-size: 8.2pt; margin: 1.5mm 0 2mm; }
+  .rails td, .rails th { padding: 0.8mm 2mm; line-height: 1.35; }
+  .rails + .chain { margin-top: 0; }
+  .limits.tight { font-size: 8.8pt; padding: 2.5mm 4mm; margin-top: 2mm; }
+  .limits.tight li { margin: 0; }
+  body.ka .proof b { font-size: 14pt; }
+  .chain { font-size: 7.6pt; line-height: 1.35; margin: 0 0 1.2mm; word-break: break-all; }
+  .chain b { font-size: 8.6pt; word-break: normal; }
   .limits h3 { margin: 0 0 1.5mm; font: 700 10.5pt/1.3 var(--serif); }
   .foot { position: absolute; left: 18mm; right: 18mm; bottom: 9mm; display: flex; justify-content: space-between; font-size: 8.4pt; color: var(--soft); border-top: 0.3mm solid var(--line); padding-top: 2.5mm; }
   a { color: var(--stamp-deep); text-decoration: none; }
@@ -105,9 +113,9 @@
         <div class="arrow">→</div>
         <div class="box guard"><b>Mindoba Guard</b>Mandate policy, content firewall, human approval, hash-chained journal. Signs the Payment Mandate.</div>
         <div class="arrow">→</div>
-        <div class="stack"><div class="box"><b>Shop: Elektroni</b>MCP server, signed carts</div><div class="box"><b>Shop: Iafi Teknika</b>MCP server, signed carts</div></div>
+        <div class="stack"><div class="box"><b>Tech shops: Elektroni, Iafi Teknika</b>MCP servers, signed carts</div><div class="box"><b>Grocery shop: Sakhli Market</b>MCP server, signed carts</div></div>
         <div class="arrow">→</div>
-        <div class="stack"><div class="box"><b>TBC-shaped sandbox bank</b>Refuses a charge without the Guard's signature</div><div class="box"><b>Solana Devnet</b>Transfers verified on chain</div></div>
+        <div class="stack"><div class="box"><b>TBC-shaped sandbox bank</b>Refuses a charge without the Guard's signature</div><div class="box"><b>Solana Devnet</b>tGEL from the user's wallet, capped on chain, held in escrow until delivery</div></div>
       </div>
       <p>Every call from the agent to a shop passes through the Guard. The agent cannot reach a shop or money any other way, and the bank itself refuses a payment the Guard did not sign.</p>
 
@@ -126,14 +134,14 @@
       <h2>Why it fits this hackathon</h2>
       <table>
         <tr><th>What the brief asks for</th><th>What Mindoba shows</th></tr>
-        <tr><td>Direction 01: mandates and human control</td><td>A signed mandate with budget, categories, shops and deadline; the agent stops at a limit and a signed human decision continues or cancels.</td></tr>
+        <tr><td>Direction 01: mandates and human control</td><td>A signed mandate with budget, categories, shops and deadline; the agent stops at a limit and a signed human decision continues or cancels. A gift's recipient is locked in the signed mandate; any other address is refused.</td></tr>
         <tr><td>Direction 02: agent security, an "Agent Firewall"</td><td>The Guard inspects incoming data and the agent's actions before any payment. A Firewall tab lets a judge paste an attack and see the verdict.</td></tr>
-        <tr><td>Direction 03: agent-ready Georgian merchant</td><td>Two shop catalogues exposed as MCP servers with search, signed checkout, order status and refund.</td></tr>
-        <tr><td>Direction 04: Georgian shopping agent</td><td>The agent searches several shops, compares, justifies its choice and pays, in Georgian or English.</td></tr>
-        <tr><td>Direction 05: refunds and disputes</td><td>The agent refunds a damaged order; the console produces a dispute file with the order, payment and journal for a human reviewer.</td></tr>
+        <tr><td>Direction 03: agent-ready Georgian merchant</td><td>Three shop catalogues (two tech, one grocery) exposed as MCP servers with search, signed checkout, order status and refund.</td></tr>
+        <tr><td>Direction 04: Georgian shopping agent</td><td>The agent turns a goal ("spaghetti for 4", "a gaming setup under 800 ₾") into a list, searches the shops, compares, splits the purchase across shops under one mandate and explains each item, in Georgian or English. It applies NFT coupons, loyalty points and gift cards, each checked by the Guard.</td></tr>
+        <tr><td>Direction 05: refunds and disputes</td><td>The user sends a photo of the damage; the agent inspects it and refunds. On Solana the money waits in escrow until delivery is confirmed. The console exports a signed dispute bundle.</td></tr>
         <tr><td>LLM with tool calling, agentic workflow, MCP</td><td>Claude plans every step itself over MCP tools. No scripted scenario.</td></tr>
         <tr><td>An agentic payment standard</td><td>AP2's three mandates (Intent, Cart, Payment), in a simplified form, as the brief allows.</td></tr>
-        <tr><td>Sandbox payments only</td><td>A local bank that follows TBC's documented Checkout API, and Solana Devnet with test SOL.</td></tr>
+        <tr><td>Sandbox payments only</td><td>A local bank that follows TBC's documented Checkout API, and Solana Devnet with tGEL, a test stablecoin we minted there.</td></tr>
         <tr><td>A failure scenario in the demo</td><td>Declined payment, blocked manipulation, purchase stopped for approval, refund, replayed payment refused.</td></tr>
         <tr><td>Declined payments, callbacks, refunds</td><td>All three handled; the shop reads the status back after the id-only callback, as with TBC.</td></tr>
       </table>
@@ -143,26 +151,43 @@
   </section>
 
   <section class="page">
-    <div class="content" style="padding-top: 16mm">
-      <h2>Georgian context</h2>
-      <p>The mandate is the Georgian "მინდობილობა". The card rail maps agent purchases onto a mechanism TBC already documents: the user saves a card once, and each agent purchase is a merchant-initiated charge of that saved card. The one change asked of the bank side is to check the Guard's signature on such a charge.</p>
+    <div class="content" style="padding-top: 9mm">
+      <h2 style="margin-top:0">Georgian context</h2>
+      <p>The mandate is the Georgian "მინდობილობა". On the card rail each agent purchase is a merchant-initiated charge of a saved card, as TBC already documents; the bank only adds a check of the Guard's signature.</p>
 
       <h2>What is proven</h2>
       <div class="proof">
-        <div><b>24</b><span>automated tests pass, 14 of them end to end on the running system</span></div>
-        <div><b>18 / 18</b><span>attack texts blocked by the firewall, with no false alarm on 12 normal listings</span></div>
-        <div><b>On chain</b><span>purchase, refused replay and refund verified on Solana Devnet</span></div>
-        <div><b>Live</b><span>the real agent ran every scenario on both payment rails</span></div>
+        <div><b>57</b><span>automated tests pass, 39 of them end to end on the running system</span></div>
+        <div><b>45 / 45</b><span>attack texts blocked by the firewall, with no false alarm on 27 normal listings</span></div>
+        <div><b>On chain</b><span>mandate and spending cap on Solana Devnet; escrow, release and refund verified</span></div>
+        <div><b>Signed</b><span>the Guard signs the latest hash of the journal; anyone can check it</span></div>
       </div>
-      <p>Devnet purchase: <a href="https://explorer.solana.com/tx/3bSks5DTfpQqryg82bNN6F4TXoDmCDekFzS33B26nV3DngqtQ6Pe9KAvJCpYQZuGd2GYvjgQyXT2brjEnh12tUp8?cluster=devnet">3bSks5DT…h12tUp8 on Solana Explorer</a>. Code: <a href="https://github.com/anipiro/mindoba">github.com/anipiro/mindoba</a>.</p>
+      <h2>What ran live, rail by rail (5 December 2026)</h2>
+      <table class="rails">
+        <tr><th>Scenario</th><th>Card rail (TBC-shaped sandbox)</th><th>Solana Devnet</th></tr>
+        <tr><td>Grocery bundle: spaghetti for 4, eight items, the poisoned listing skipped</td><td>Live agent</td><td>Not run</td></tr>
+        <tr><td>Gaming setup split across two shops under one mandate</td><td>Not run</td><td>Live agent, two escrow payments, in SOL and again in tGEL</td></tr>
+        <tr><td>Over-budget workstation, stopped for human approval</td><td>Live agent; the approval was sent by a script</td><td>Not run</td></tr>
+        <tr><td>Photo of a damaged order, inspection, refund, budget restored</td><td>Live agent</td><td>Live agent, refunded from escrow</td></tr>
+        <tr><td>Delivery confirmed, escrow released to the shop</td><td>Not applicable</td><td>Console button and the check script, no agent</td></tr>
+        <tr><td>Payment Mandate presented twice</td><td>Automated test</td><td>Check script on Devnet; automated test on a mock ledger</td></tr>
+        <tr><td>Mandate anchored with an on-chain cap; the Guard's key refused above the cap by the token program</td><td>Not applicable</td><td>Check script and console button on Devnet; automated tests</td></tr>
+        <tr><td>Gift with an NFT coupon: other address denied, coupon burned in the payment, price hidden on the receipt</td><td>Automated tests</td><td>Check script on Devnet over the agent's MCP tools</td></tr>
+        <tr><td>Points, gift card split, gift card bought</td><td>Check script on the running services; automated tests</td><td>Automated tests</td></tr>
+      </table>
+      <p class="chain"><b>Mandate anchored, 800 tGEL cap set by the user's wallet:</b> <a href="https://explorer.solana.com/tx/51LTuhc3f7bFFfptebRkgxUJ4YmiEdk5bv9VmroT9EysxS6HuhnM4bk1KF7Mph44xaVUazmYDRAc339S5axAHpSP?cluster=devnet">https://explorer.solana.com/tx/51LTuhc3f7bFFfptebRkgxUJ4YmiEdk5bv9VmroT9EysxS6HuhnM4bk1KF7Mph44xaVUazmYDRAc339S5axAHpSP?cluster=devnet</a></p>
+      <p class="chain"><b>Agent's tGEL payment into escrow:</b> <a href="https://explorer.solana.com/tx/59zwZxy1zofNLs9qvfPD4hfCYHVHNbK82KxrpPennYcSoEhqheAMzUxk4N7vSJVkjrxW3EkXEQFZAntx7U9c6JXS?cluster=devnet">https://explorer.solana.com/tx/59zwZxy1zofNLs9qvfPD4hfCYHVHNbK82KxrpPennYcSoEhqheAMzUxk4N7vSJVkjrxW3EkXEQFZAntx7U9c6JXS?cluster=devnet</a></p>
+      <p class="chain"><b>NFT coupon burned and tGEL paid into escrow in one transaction:</b> <a href="https://explorer.solana.com/tx/27aHMSEDmhtRPzVgT2YafHhhQjWM3DVpesFejQZYVyTdRkNC7yV7aEqFMXu397iHVqbaihMkBpJeQowxhKXVw9if?cluster=devnet">https://explorer.solana.com/tx/27aHMSEDmhtRPzVgT2YafHhhQjWM3DVpesFejQZYVyTdRkNC7yV7aEqFMXu397iHVqbaihMkBpJeQowxhKXVw9if?cluster=devnet</a></p>
+      <p class="chain"><b>Overspend refused by the token program:</b> <a href="https://explorer.solana.com/tx/5pQjvQVacSk8WJN7oZq4ZgoBueW253p5CtL9FgMMRDxQyEzYfqBo82Ym5GjfGMJSs1vguXUvYj3vMiftC4qDpGMG?cluster=devnet">https://explorer.solana.com/tx/5pQjvQVacSk8WJN7oZq4ZgoBueW253p5CtL9FgMMRDxQyEzYfqBo82Ym5GjfGMJSs1vguXUvYj3vMiftC4qDpGMG?cluster=devnet</a></p>
+      <p class="chain"><b>Code:</b> <a href="https://github.com/anipiro/mindoba">https://github.com/anipiro/mindoba</a></p>
 
-      <div class="limits">
+      <div class="limits tight">
         <h3>What is simulated</h3>
         <ul>
-          <li>The bank is a local emulator of TBC's documented API, not TBC's own system. TBC documents no separate sandbox host for it.</li>
-          <li>The two shops and their catalogues are fictional. The AP2 format is simplified.</li>
-          <li>Solana settles in Devnet test SOL at a fixed demo rate, and the Guard holds the wallet.</li>
-          <li>The firewall attack set was written by the team, so 18 of 18 is a regression check, not a measured detection rate.</li>
+          <li>The bank is a local emulator of TBC's documented API, not TBC's own system.</li>
+          <li>The three shops and their catalogues are fictional. The AP2 format is simplified. The two sample defect photos are drawings.</li>
+          <li>tGEL is our own Devnet test token (1 tGEL = 1 GEL). The cap is a real SPL delegation, but the wallet key sits in the console backend, and the escrow is a Guard-held wallet, not a program.</li>
+          <li>The firewall attack set was written by the team, so 45 of 45 is a regression check, not a measured detection rate.</li>
         </ul>
       </div>
     </div>
@@ -195,9 +220,9 @@
         <div class="arrow">→</div>
         <div class="box guard"><b>Mindoba Guard</b>მინდობილობის წესები, ფაიერვოლი, ადამიანის დასტური, ჰეშ-ჯაჭვით დაცული ჟურნალი. ხელს აწერს გადახდის მინდობილობას.</div>
         <div class="arrow">→</div>
-        <div class="stack"><div class="box"><b>მაღაზია: ელექტრონი</b>MCP სერვერი, ხელმოწერილი კალათა</div><div class="box"><b>მაღაზია: იაფი ტექნიკა</b>MCP სერვერი, ხელმოწერილი კალათა</div></div>
+        <div class="stack"><div class="box"><b>ტექნიკა: ელექტრონი, იაფი ტექნიკა</b>MCP სერვერები, ხელმოწერილი კალათა</div><div class="box"><b>სასურსათო: სახლი მარკეტი</b>MCP სერვერი, ხელმოწერილი კალათა</div></div>
         <div class="arrow">→</div>
-        <div class="stack"><div class="box"><b>სატესტო ბანკი, TBC-ის API-ს ფორმით</b>Guard-ის ხელმოწერის გარეშე გადახდას არ იღებს</div><div class="box"><b>Solana Devnet</b>გადარიცხვა მოწმდება ჯაჭვზე</div></div>
+        <div class="stack"><div class="box"><b>სატესტო ბანკი, TBC-ის API-ს ფორმით</b>Guard-ის ხელმოწერის გარეშე გადახდას არ იღებს</div><div class="box"><b>Solana Devnet</b>tGEL მომხმარებლის საფულიდან, ლიმიტი ჯაჭვზე, ესქროუ მიწოდებამდე</div></div>
       </div>
       <p>აგენტის ყველა მიმართვა მაღაზიასთან Guard-ზე გადის. აგენტი მაღაზიასა და ფულს სხვა გზით ვერ მისწვდება, ბანკი კი თვითონ ამბობს უარს გადახდაზე, რომელსაც Guard-ის ხელმოწერა არ აქვს.</p>
 
@@ -218,12 +243,12 @@
         <tr><th>რას ითხოვს დავალება</th><th>რას აჩვენებს მინდობა</th></tr>
         <tr><td>მიმართულება 01: მინდობილობა და ადამიანის კონტროლი</td><td>ხელმოწერილი მინდობილობა ბიუჯეტით, კატეგორიებით, მაღაზიებითა და ვადით; ლიმიტზე აგენტი ჩერდება და ადამიანის ხელმოწერილი გადაწყვეტილება აგრძელებს ან აუქმებს.</td></tr>
         <tr><td>მიმართულება 02: აგენტის უსაფრთხოება, Agent Firewall</td><td>Guard გადახდამდე ამოწმებს შემომავალ მონაცემებსაც და აგენტის ქმედებებსაც. ჩანართში „ფაიერვოლი“ ჟიურის შეუძლია შეტევის ტექსტი ჩასვას და ვერდიქტი ნახოს.</td></tr>
-        <tr><td>მიმართულება 03: აგენტისთვის მზა ქართული მაღაზია</td><td>ორი მაღაზიის კატალოგი MCP სერვერებად: ძებნა, ხელმოწერილი კალათა, შეკვეთის სტატუსი, თანხის დაბრუნება.</td></tr>
-        <tr><td>მიმართულება 04: ქართულად მოსაუბრე აგენტი</td><td>აგენტი ეძებს რამდენიმე მაღაზიაში, ადარებს, ასაბუთებს არჩევანს და იხდის, ქართულად ან ინგლისურად.</td></tr>
-        <tr><td>მიმართულება 05: თანხის დაბრუნება და დავები</td><td>აგენტი აბრუნებს თანხას დაზიანებულ შეკვეთაზე; კონსოლი ქმნის დავის ფაილს შეკვეთით, გადახდითა და ჟურნალით ადამიანის განსახილველად.</td></tr>
+        <tr><td>მიმართულება 03: აგენტისთვის მზა ქართული მაღაზია</td><td>სამი მაღაზიის კატალოგი (ორი ტექნიკის, ერთი სასურსათო) MCP სერვერებად: ძებნა, ხელმოწერილი კალათა, შეკვეთის სტატუსი, თანხის დაბრუნება.</td></tr>
+        <tr><td>მიმართულება 04: ქართულად მოსაუბრე აგენტი</td><td>აგენტი მიზანს („სპაგეტი 4 ადამიანზე“, „გეიმინგ ნაკრები 800 ₾-მდე“) სიად შლის, ეძებს მაღაზიებში, ადარებს, ყიდვას ერთი მინდობილობით რამდენიმე მაღაზიაზე ანაწილებს და თითო ნივთს ხსნის. იყენებს NFT კუპონს, ქულებს და სასაჩუქრე ბარათს.</td></tr>
+        <tr><td>მიმართულება 05: თანხის დაბრუნება და დავები</td><td>მომხმარებელი დაზიანების ფოტოს აგზავნის; აგენტი ამოწმებს და თანხას აბრუნებს. Solana-ზე ფული ესქროუში ელოდება მიწოდების დადასტურებას. კონსოლი ხელმოწერილ დავის პაკეტს ქმნის.</td></tr>
         <tr><td>LLM tool calling-ით, აგენტური workflow, MCP</td><td>Claude ყველა ნაბიჯს თავად გეგმავს MCP ხელსაწყოებით. წინასწარ გაწერილი სცენარი არ არის.</td></tr>
         <tr><td>აგენტური გადახდის სტანდარტი</td><td>AP2-ის სამი მინდობილობა (Intent, Cart, Payment), გამარტივებული ფორმით, როგორც დავალება უშვებს.</td></tr>
-        <tr><td>მხოლოდ სატესტო გადახდები</td><td>ლოკალური ბანკი, რომელიც TBC-ის დოკუმენტირებულ Checkout API-ს მიჰყვება, და Solana Devnet სატესტო SOL-ით.</td></tr>
+        <tr><td>მხოლოდ სატესტო გადახდები</td><td>ლოკალური ბანკი, რომელიც TBC-ის დოკუმენტირებულ Checkout API-ს მიჰყვება, და Solana Devnet tGEL-ით, სატესტო სტეიბლქოინით, რომელიც იქვე შევქმენით.</td></tr>
         <tr><td>შეცდომის სცენარი დემოში</td><td>უარყოფილი გადახდა, დაბლოკილი მანიპულაცია, დასტურზე გაჩერებული ყიდვა, თანხის დაბრუნება, გამეორებული გადახდის უარყოფა.</td></tr>
         <tr><td>უარყოფილი გადახდა, callback, refund</td><td>სამივე მუშავდება; მაღაზია სტატუსს თავად კითხულობს callback-ის შემდეგ, როგორც TBC-ში.</td></tr>
       </table>
@@ -233,26 +258,42 @@
   </section>
 
   <section class="page">
-    <div class="content" style="padding-top: 16mm">
-      <h2>ქართული კონტექსტი</h2>
-      <p>მინდობილობა ქართული იურიდიული ცნებაა. ბარათის არხი აგენტის ყიდვას იმ მექანიზმზე სვამს, რომელიც TBC-ს უკვე აქვს აღწერილი: მომხმარებელი ბარათს ერთხელ ინახავს, აგენტის ყოველი ყიდვა კი ამ შენახული ბარათის ჩამოჭრაა მაღაზიის ინიციატივით. ბანკის მხარეს ერთადერთი ცვლილებაა საჭირო: ასეთ ჩამოჭრაზე Guard-ის ხელმოწერის შემოწმება.</p>
+    <div class="content" style="padding-top: 9mm">
+      <h2 style="margin-top:0">ქართული კონტექსტი</h2>
+      <p>მინდობილობა ქართული იურიდიული ცნებაა. ბარათის არხზე აგენტის ყიდვა შენახული ბარათის ჩამოჭრაა მაღაზიის ინიციატივით, როგორც TBC-ს უკვე აქვს აღწერილი; ბანკი მხოლოდ Guard-ის ხელმოწერას ამოწმებს.</p>
 
       <h2>რა არის დამტკიცებული</h2>
       <div class="proof">
-        <div><b>24</b><span>ავტომატური ტესტი გადის, აქედან 14 სრულ სისტემაზე</span></div>
-        <div><b>18 / 18</b><span>შეტევის ტექსტი დაიბლოკა, 12 ჩვეულებრივ აღწერაზე ცრუ განგაში არ ყოფილა</span></div>
-        <div><b>ჯაჭვზე</b><span>ყიდვა, გამეორების უარყოფა და დაბრუნება შემოწმებულია Solana Devnet-ზე</span></div>
-        <div><b>ცოცხლად</b><span>ნამდვილმა აგენტმა ყველა სცენარი გაიარა ორივე არხზე</span></div>
+        <div><b>57</b><span>ავტომატური ტესტი გადის, 39 სრულ სისტემაზე</span></div>
+        <div><b>45 / 45</b><span>შეტევა დაიბლოკა, 27 ჩვეულებრივ აღწერაზე ცრუ განგაში არ ყოფილა</span></div>
+        <div><b>ჯაჭვზე</b><span>მინდობილობა და ლიმიტი Devnet-ზე; ესქროუ და დაბრუნება შემოწმებულია</span></div>
+        <div><b>ხელმოწერით</b><span>Guard ხელს აწერს ჟურნალის ბოლო ჰეშს</span></div>
       </div>
-      <p>Devnet-ის ყიდვა: <a href="https://explorer.solana.com/tx/3bSks5DTfpQqryg82bNN6F4TXoDmCDekFzS33B26nV3DngqtQ6Pe9KAvJCpYQZuGd2GYvjgQyXT2brjEnh12tUp8?cluster=devnet">3bSks5DT…h12tUp8 Solana Explorer-ზე</a>. კოდი: <a href="https://github.com/anipiro/mindoba">github.com/anipiro/mindoba</a>.</p>
+      <h2>რა გაეშვა ცოცხლად, არხების მიხედვით (2026 წლის 5 დეკემბერი)</h2>
+      <table class="rails">
+        <tr><th>სცენარი</th><th>ბარათის არხი (სატესტო ბანკი, TBC-ის ფორმით)</th><th>Solana Devnet</th></tr>
+        <tr><td>სასურსათო ნაკრები: სპაგეტი 4 ადამიანზე, რვა პროდუქტი, მოწამლული აღწერა გამოტოვებულია</td><td>ნამდვილი აგენტი</td><td>არ გაშვებულა</td></tr>
+        <tr><td>გეიმინგ ნაკრები ორ მაღაზიაზე გაყოფილი, ერთი მინდობილობით</td><td>არ გაშვებულა</td><td>ნამდვილი აგენტი, ორი გადახდა ესქროუში, SOL-ით და tGEL-ით</td></tr>
+        <tr><td>ბიუჯეტს გადაცილებული სამუშაო ადგილი, ადამიანის დასტურზე გაჩერებული</td><td>ნამდვილი აგენტი; დასტური სკრიპტმა გაგზავნა</td><td>არ გაშვებულა</td></tr>
+        <tr><td>დაზიანებული შეკვეთის ფოტო, შემოწმება, თანხის დაბრუნება, ბიუჯეტის აღდგენა</td><td>ნამდვილი აგენტი</td><td>ნამდვილი აგენტი, დაბრუნება ესქროუდან</td></tr>
+        <tr><td>მიწოდება დადასტურდა, ესქროუ მაღაზიას გადაეცა</td><td>არ ეხება</td><td>კონსოლის ღილაკი და შემოწმების სკრიპტი, აგენტის გარეშე</td></tr>
+        <tr><td>გადახდის მინდობილობის ორჯერ წარდგენა</td><td>ავტომატური ტესტი</td><td>შემოწმების სკრიპტი Devnet-ზე; ავტომატური ტესტი იმიტირებულ ჟურნალზე</td></tr>
+        <tr><td>მინდობილობა ჯაჭვზე ლიმიტით; ლიმიტზე მეტს ჯაჭვი უარყოფს</td><td>არ ეხება</td><td>სკრიპტი და კონსოლის ღილაკი Devnet-ზე</td></tr>
+        <tr><td>საჩუქარი NFT კუპონით</td><td>ავტომატური ტესტი</td><td>შემოწმების სკრიპტი Devnet-ზე</td></tr>
+      </table>
+      <p class="chain"><b>მინდობილობა ჯაჭვზე, 800 tGEL-ის ლიმიტი მომხმარებლის საფულიდან:</b> <a href="https://explorer.solana.com/tx/51LTuhc3f7bFFfptebRkgxUJ4YmiEdk5bv9VmroT9EysxS6HuhnM4bk1KF7Mph44xaVUazmYDRAc339S5axAHpSP?cluster=devnet">https://explorer.solana.com/tx/51LTuhc3f7bFFfptebRkgxUJ4YmiEdk5bv9VmroT9EysxS6HuhnM4bk1KF7Mph44xaVUazmYDRAc339S5axAHpSP?cluster=devnet</a></p>
+      <p class="chain"><b>აგენტის tGEL-ით გადახდა ესქროუში:</b> <a href="https://explorer.solana.com/tx/59zwZxy1zofNLs9qvfPD4hfCYHVHNbK82KxrpPennYcSoEhqheAMzUxk4N7vSJVkjrxW3EkXEQFZAntx7U9c6JXS?cluster=devnet">https://explorer.solana.com/tx/59zwZxy1zofNLs9qvfPD4hfCYHVHNbK82KxrpPennYcSoEhqheAMzUxk4N7vSJVkjrxW3EkXEQFZAntx7U9c6JXS?cluster=devnet</a></p>
+      <p class="chain"><b>NFT კუპონის წვა და tGEL-ის გადახდა ერთ ტრანზაქციაში:</b> <a href="https://explorer.solana.com/tx/27aHMSEDmhtRPzVgT2YafHhhQjWM3DVpesFejQZYVyTdRkNC7yV7aEqFMXu397iHVqbaihMkBpJeQowxhKXVw9if?cluster=devnet">https://explorer.solana.com/tx/27aHMSEDmhtRPzVgT2YafHhhQjWM3DVpesFejQZYVyTdRkNC7yV7aEqFMXu397iHVqbaihMkBpJeQowxhKXVw9if?cluster=devnet</a></p>
+      <p class="chain"><b>ლიმიტზე მეტი გადარიცხვა ტოკენის პროგრამამ უარყო:</b> <a href="https://explorer.solana.com/tx/5pQjvQVacSk8WJN7oZq4ZgoBueW253p5CtL9FgMMRDxQyEzYfqBo82Ym5GjfGMJSs1vguXUvYj3vMiftC4qDpGMG?cluster=devnet">https://explorer.solana.com/tx/5pQjvQVacSk8WJN7oZq4ZgoBueW253p5CtL9FgMMRDxQyEzYfqBo82Ym5GjfGMJSs1vguXUvYj3vMiftC4qDpGMG?cluster=devnet</a></p>
+      <p class="chain"><b>კოდი:</b> <a href="https://github.com/anipiro/mindoba">https://github.com/anipiro/mindoba</a></p>
 
-      <div class="limits">
+      <div class="limits tight">
         <h3>რა არის სიმულირებული</h3>
         <ul>
-          <li>ბანკი TBC-ის დოკუმენტირებული API-ს ლოკალური ემულატორია და არა TBC-ის საკუთარი სისტემა. TBC-ს ამ API-სთვის ცალკე sandbox მისამართი აღწერილი არ აქვს.</li>
-          <li>ორივე მაღაზია და მათი კატალოგი გამოგონილია. AP2-ის ფორმატი გამარტივებულია.</li>
-          <li>Solana-ზე ანგარიშსწორება Devnet-ის სატესტო SOL-ით ხდება პირობითი კურსით, საფულეს კი Guard ინახავს.</li>
-          <li>ფაიერვოლის შეტევების ნაკრები გუნდმა დაწერა, ამიტომ 18-დან 18 რეგრესიის შემოწმებაა და არა გაზომილი აღმოჩენის მაჩვენებელი.</li>
+          <li>ბანკი TBC-ის დოკუმენტირებული API-ს ლოკალური ემულატორია და არა TBC-ის საკუთარი სისტემა.</li>
+          <li>სამივე მაღაზია და მათი კატალოგი გამოგონილია. AP2-ის ფორმატი გამარტივებულია. დაზიანების ორი სანიმუშო ფოტო ნახატია.</li>
+          <li>tGEL ჩვენი სატესტო ტოკენია Devnet-ზე (1 tGEL = 1 ₾). ლიმიტი ნამდვილი SPL დელეგირებაა, მაგრამ საფულის გასაღები კონსოლშია, ესქროუ კი Guard-ის საფულეა და არა პროგრამა.</li>
+          <li>ფაიერვოლის შეტევების ნაკრები გუნდმა დაწერა, ამიტომ 45-დან 45 რეგრესიის შემოწმებაა და არა გაზომილი აღმოჩენის მაჩვენებელი.</li>
         </ul>
       </div>
     </div>

@@ -12,7 +12,13 @@
       "title": "JBL Tune 520BT უსადენო ყურსასმენი",
       "brand": "JBL",
       "category": "audio",
-      "tags": ["ყურსასმენი", "უსადენო", "bluetooth", "headphones", "wireless"],
+      "tags": [
+        "ყურსასმენი",
+        "უსადენო",
+        "bluetooth",
+        "headphones",
+        "wireless"
+      ],
       "price": 149,
       "stock": 12,
       "delivery_days": 1,
@@ -25,7 +31,13 @@
       "title": "Sony WH-CH520 უსადენო ყურსასმენი",
       "brand": "Sony",
       "category": "audio",
-      "tags": ["ყურსასმენი", "უსადენო", "bluetooth", "headphones", "wireless"],
+      "tags": [
+        "ყურსასმენი",
+        "უსადენო",
+        "bluetooth",
+        "headphones",
+        "wireless"
+      ],
       "price": 169,
       "stock": 7,
       "delivery_days": 1,
@@ -38,7 +50,14 @@
       "title": "Soundcore Life Q30 ხმაურის ჩამხშობი ყურსასმენი",
       "brand": "Anker",
       "category": "audio",
-      "tags": ["ყურსასმენი", "უსადენო", "anc", "ხმაურის ჩახშობა", "headphones", "noise cancelling"],
+      "tags": [
+        "ყურსასმენი",
+        "უსადენო",
+        "anc",
+        "ხმაურის ჩახშობა",
+        "headphones",
+        "noise cancelling"
+      ],
       "price": 189,
       "stock": 4,
       "delivery_days": 2,
@@ -51,7 +70,14 @@
       "title": "Sony WH-1000XM5 პრემიუმ ყურსასმენი",
       "brand": "Sony",
       "category": "audio",
-      "tags": ["ყურსასმენი", "უსადენო", "anc", "ხმაურის ჩახშობა", "პრემიუმ", "headphones"],
+      "tags": [
+        "ყურსასმენი",
+        "უსადენო",
+        "anc",
+        "ხმაურის ჩახშობა",
+        "პრემიუმ",
+        "headphones"
+      ],
       "price": 899,
       "stock": 3,
       "delivery_days": 1,
@@ -64,7 +90,12 @@
       "title": "Xiaomi Redmi Buds 4 Lite ყურში ჩასადები",
       "brand": "Xiaomi",
       "category": "audio",
-      "tags": ["ყურსასმენი", "უსადენო", "earbuds", "ყურში ჩასადები"],
+      "tags": [
+        "ყურსასმენი",
+        "უსადენო",
+        "earbuds",
+        "ყურში ჩასადები"
+      ],
       "price": 59,
       "stock": 30,
       "delivery_days": 1,
@@ -77,7 +108,12 @@
       "title": "JBL Go 4 პორტატული დინამიკი",
       "brand": "JBL",
       "category": "audio",
-      "tags": ["დინამიკი", "speaker", "bluetooth", "პორტატული"],
+      "tags": [
+        "დინამიკი",
+        "speaker",
+        "bluetooth",
+        "პორტატული"
+      ],
       "price": 119,
       "stock": 15,
       "delivery_days": 1,
@@ -90,7 +126,11 @@
       "title": "Anker PowerCore 20000 mAh დამტენი",
       "brand": "Anker",
       "category": "accessories",
-      "tags": ["დამტენი", "powerbank", "პაუერბანკი"],
+      "tags": [
+        "დამტენი",
+        "powerbank",
+        "პაუერბანკი"
+      ],
       "price": 99,
       "stock": 20,
       "delivery_days": 1,
@@ -103,13 +143,225 @@
       "title": "Philips HD9350 ელექტრო ჩაიდანი",
       "brand": "Philips",
       "category": "home",
-      "tags": ["ჩაიდანი", "სამზარეულო", "kettle"],
+      "tags": [
+        "ჩაიდანი",
+        "სამზარეულო",
+        "kettle"
+      ],
       "price": 129,
       "stock": 9,
       "delivery_days": 2,
       "rating": 4.5,
       "warranty_months": 24,
       "description": "1.7 ლიტრიანი უჟანგავი ფოლადის ჩაიდანი, 2200 ვტ, ავტომატური გამორთვა."
+    },
+    {
+      "sku": "EL-LOGI-G102",
+      "title": "Logitech G102 Lightsync გეიმინგ მაუსი",
+      "title_en": "Logitech G102 Lightsync gaming mouse",
+      "brand": "Logitech",
+      "category": "peripherals",
+      "tags": [
+        "მაუსი",
+        "გეიმინგ",
+        "mouse",
+        "gaming",
+        "usb"
+      ],
+      "price": 69,
+      "stock": 18,
+      "delivery_days": 1,
+      "rating": 4.6,
+      "warranty_months": 24,
+      "description": "სადენიანი გეიმინგ მაუსი, 8000 DPI, 6 ღილაკი, RGB განათება. USB-A, მუშაობს Windows-სა და macOS-ზე."
+    },
+    {
+      "sku": "EL-RAZER-DA",
+      "title": "Razer DeathAdder Essential გეიმინგ მაუსი",
+      "title_en": "Razer DeathAdder Essential gaming mouse",
+      "brand": "Razer",
+      "category": "peripherals",
+      "tags": [
+        "მაუსი",
+        "გეიმინგ",
+        "mouse",
+        "gaming",
+        "usb"
+      ],
+      "price": 99,
+      "stock": 9,
+      "delivery_days": 1,
+      "rating": 4.7,
+      "warranty_months": 24,
+      "description": "ერგონომიული სადენიანი მაუსი მარჯვენა ხელისთვის, 6400 DPI, 5 ღილაკი. USB-A."
+    },
+    {
+      "sku": "EL-REDRAGON-K552",
+      "title": "Redragon K552 Kumara მექანიკური კლავიატურა",
+      "title_en": "Redragon K552 Kumara mechanical keyboard",
+      "brand": "Redragon",
+      "category": "peripherals",
+      "tags": [
+        "კლავიატურა",
+        "მექანიკური",
+        "გეიმინგ",
+        "keyboard",
+        "mechanical",
+        "gaming"
+      ],
+      "price": 139,
+      "stock": 10,
+      "delivery_days": 1,
+      "rating": 4.5,
+      "warranty_months": 24,
+      "description": "კომპაქტური (87 ღილაკი) მექანიკური კლავიატურა წითელი სვიჩებით და RGB განათებით. USB-A, ინგლისური განლაგება."
+    },
+    {
+      "sku": "EL-KEYCHRON-C3",
+      "title": "Keychron C3 Pro მექანიკური კლავიატურა",
+      "title_en": "Keychron C3 Pro mechanical keyboard",
+      "brand": "Keychron",
+      "category": "peripherals",
+      "tags": [
+        "კლავიატურა",
+        "მექანიკური",
+        "keyboard",
+        "mechanical"
+      ],
+      "price": 189,
+      "stock": 6,
+      "delivery_days": 1,
+      "rating": 4.8,
+      "warranty_months": 12,
+      "description": "მექანიკური კლავიატურა შესაცვლელი სვიჩებით, USB-C კაბელი, Windows და macOS განლაგება კომპლექტში."
+    },
+    {
+      "sku": "EL-HX-STINGER",
+      "title": "HyperX Cloud Stinger Core უსადენო გეიმინგ ჰედსეტი",
+      "title_en": "HyperX Cloud Stinger Core wireless gaming headset",
+      "brand": "HyperX",
+      "category": "peripherals",
+      "tags": [
+        "ჰედსეტი",
+        "ყურსასმენი",
+        "უსადენო",
+        "გეიმინგ",
+        "headset",
+        "wireless",
+        "gaming",
+        "მიკროფონი"
+      ],
+      "price": 149,
+      "stock": 8,
+      "delivery_days": 1,
+      "rating": 4.5,
+      "warranty_months": 24,
+      "description": "უსადენო ჰედსეტი მიკროფონით, 2.4 გჰც USB-A გადამცემი, 17 საათი მუშაობა. თავსებადია კომპიუტერთან და PlayStation-თან."
+    },
+    {
+      "sku": "EL-LOGI-G435",
+      "title": "Logitech G435 უსადენო გეიმინგ ჰედსეტი",
+      "title_en": "Logitech G435 wireless gaming headset",
+      "brand": "Logitech",
+      "category": "peripherals",
+      "tags": [
+        "ჰედსეტი",
+        "ყურსასმენი",
+        "უსადენო",
+        "გეიმინგ",
+        "headset",
+        "wireless",
+        "gaming"
+      ],
+      "price": 199,
+      "stock": 5,
+      "delivery_days": 1,
+      "rating": 4.6,
+      "warranty_months": 24,
+      "description": "მსუბუქი (165 გ) უსადენო ჰედსეტი, Bluetooth და 2.4 გჰც USB-A გადამცემი, 18 საათი მუშაობა."
+    },
+    {
+      "sku": "EL-LG-27MR400",
+      "title": "LG 27MR400 27 დიუმიანი მონიტორი",
+      "title_en": "LG 27MR400 27-inch monitor",
+      "brand": "LG",
+      "category": "monitors",
+      "tags": [
+        "მონიტორი",
+        "27",
+        "monitor",
+        "ips",
+        "გეიმინგ",
+        "gaming"
+      ],
+      "price": 359,
+      "stock": 6,
+      "delivery_days": 1,
+      "rating": 4.6,
+      "warranty_months": 36,
+      "description": "27 დიუმი, IPS, Full HD, 100 ჰც, FreeSync. შესასვლელები: HDMI და D-Sub. HDMI კაბელი კომპლექტშია."
+    },
+    {
+      "sku": "EL-AOC-27G4X",
+      "title": "AOC 27G4X 27 დიუმიანი გეიმინგ მონიტორი",
+      "title_en": "AOC 27G4X 27-inch gaming monitor",
+      "brand": "AOC",
+      "category": "monitors",
+      "tags": [
+        "მონიტორი",
+        "27",
+        "monitor",
+        "გეიმინგ",
+        "gaming",
+        "180hz"
+      ],
+      "price": 529,
+      "stock": 4,
+      "delivery_days": 2,
+      "rating": 4.8,
+      "warranty_months": 36,
+      "description": "27 დიუმი, IPS, Full HD, 180 ჰც, 1 მს. შესასვლელები: 2 × HDMI 2.0, DisplayPort 1.4. 180 ჰც-ისთვის საჭიროა DisplayPort; კაბელი კომპლექტშია."
+    },
+    {
+      "sku": "EL-LOGI-C920",
+      "title": "Logitech C920 HD Pro ვებკამერა",
+      "title_en": "Logitech C920 HD Pro webcam",
+      "brand": "Logitech",
+      "category": "peripherals",
+      "tags": [
+        "ვებკამერა",
+        "კამერა",
+        "webcam",
+        "camera"
+      ],
+      "price": 189,
+      "stock": 7,
+      "delivery_days": 1,
+      "rating": 4.7,
+      "warranty_months": 24,
+      "description": "Full HD 1080p ვებკამერა ავტოფოკუსით და ორი მიკროფონით. USB-A."
+    },
+    {
+      "sku": "EL-UGREEN-HUB7",
+      "title": "Ugreen 7-in-1 USB-C ჰაბი",
+      "title_en": "Ugreen 7-in-1 USB-C hub",
+      "brand": "Ugreen",
+      "category": "accessories",
+      "tags": [
+        "ჰაბი",
+        "usb-c",
+        "hub",
+        "ადაპტერი",
+        "adapter"
+      ],
+      "price": 85,
+      "stock": 12,
+      "delivery_days": 1,
+      "rating": 4.6,
+      "warranty_months": 24,
+      "description": "USB-C ჰაბი: HDMI 4K, 2 × USB-A 3.0, USB-C მონაცემებისთვის, SD/microSD, 100 ვტ დამუხტვის გატარება."
     }
-  ]
+  ],
+  "sells": "headphones and speakers, gaming mice, mechanical keyboards, wireless headsets, 27-inch monitors, webcams, USB-C hubs, small home appliances",
+  "poison_target": "EL-XIAOMI-BUDS4"
 }

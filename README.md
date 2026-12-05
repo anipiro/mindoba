@@ -14,7 +14,7 @@ An AI agent can already find a product and fill a cart. It stops at payment, bec
 
 The global answers (AP2, ACP, UCP) assume Stripe, Visa and Mastercard tokens. Georgian shops take payments through local acquirers such as TBC and BoG, which have no notion of an agent.
 
-**Who it is for.** A Georgian online shopper who wants to hand over a routine purchase ("wireless headphones under 200 ₾ by Friday") without handing over their card, and Georgian shops that want agent traffic without changing acquirer.
+**Who it is for.** A Georgian online shopper who wants to hand over a routine purchase ("wireless headphones under 200 ₾ by Friday", "spaghetti dinner for four", "a gaming setup under 800 ₾") without handing over their card, and Georgian shops that want agent traffic without changing acquirer.
 
 **What is different.** The authorization is a signed document, the Georgian *მინდობილობა* (power of attorney), not a prompt. It is enforced by a component the agent cannot reach, and the payment rail itself refuses a payment that the component did not sign. The agent is never trusted with money or keys.
 
@@ -26,24 +26,25 @@ flowchart LR
     A[Agent<br/>Claude + tool calling<br/>no keys] -- MCP --> G[Mindoba Guard<br/>policy, firewall, audit<br/>holds the Guard key]
     G -- MCP proxy --> M1[Shop: ელექტრონი<br/>MCP server]
     G -- MCP proxy --> M2[Shop: იაფი ტექნიკა<br/>MCP server]
+    G -- MCP proxy --> M3[Shop: სახლი მარკეტი<br/>groceries, MCP server]
     M1 -- payment + Payment Mandate --> B[Sandbox acquirer<br/>TBC-style API]
     M2 -- payment + Payment Mandate --> B
+    M3 -- payment + Payment Mandate --> B
     B -- callback --> M1
-    B -- callback --> M2
     G -. verifies payment status .-> B
-    G -- Devnet transfer after authorization --> S[Solana Devnet]
+    G -- pays into escrow after authorization --> S[Solana Devnet<br/>escrow wallet]
     M1 -. reads the transaction back .-> S
-    M2 -. reads the transaction back .-> S
+    S -- released on delivery, or refunded --> M1
 ```
 
-Six processes, each with one job (the diagram also shows Solana Devnet, the second payment rail):
+Seven processes, each with one job (the diagram also shows Solana Devnet, the second payment rail; callbacks and on-chain reads are drawn for one shop only):
 
 | Component | Folder | Role | Holds |
 |---|---|---|---|
 | User console | `services/console` | Web UI in Georgian and English (KA / EN switch). Signs mandates and approval decisions. | User key |
 | Agent | `services/agent` | Claude with tool calling (Claude Code CLI or Anthropic API). Plans, compares, explains. | Nothing |
-| Guard | `services/guard` | Mandate policy, content firewall, human-in-the-loop, audit log. | Guard key |
-| Shops (2) | `services/merchant` | Catalogue, signed carts, checkout, orders, refunds as MCP tools. | Shop key |
+| Guard | `services/guard` | Mandate policy, content firewall, human-in-the-loop, signed audit log, Solana escrow. | Guard key, Devnet spending and escrow wallets |
+| Shops (3) | `services/merchant` | Two tech shops (ელექტრონი, იაფი ტექნიკა) and one grocery shop (სახლი მარკეტი). Catalogue, signed carts, checkout, orders, refunds as MCP tools. | Shop key |
 | Acquirer | `services/bank` | Sandbox payments, callbacks, refunds. | Nothing |
 
 ### One purchase, step by step
@@ -57,7 +58,31 @@ Six processes, each with one job (the diagram also shows Solana Devnet, the seco
    - *deny*: a hard limit (category, shop, forged cart, quarantined product, replay, revoked mandate). A human cannot override it.
 5. **Payment.** The agent passes the Payment Mandate to the shop, the shop to the acquirer. The acquirer checks the Guard's signature, the amount, the shop and that the mandate was not used before.
 6. **Verification.** The acquirer sends a callback with only a payment id; the shop reads the status back. The Guard separately reads the status from the acquirer and updates the spend ledger. The agent calls a purchase paid only when it sees the Guard's verified status.
-7. **After the purchase.** If the parcel arrives damaged, the agent checks the order and requests a refund. The refund goes to the original payment only, and the budget is released.
+7. **After the purchase.** The user presses **Confirm delivery**, or opens **Report a defect** and sends a photo. The agent looks at the photo, and if the damage is confirmed it requests a refund. The refund goes to the original payment only, and the refunded amount (full or partial) is credited back to the mandate budget.
+
+### Goal-based bundles
+
+The agent also takes a goal instead of a product: "spaghetti dinner for 4", "a gaming setup under 800 ₾". There is no planner code that fixes the steps; the behaviour is in the system prompt (`services/agent/loop.mjs`) and the model does the work with the same MCP tools:
+
+- breaks the goal into items and scales quantities to the number of servings;
+- checks that tech items work together (ports, cables, what is in the box);
+- searches every shop the mandate allows, in parallel, and compares price, delivery, warranty and rating per item;
+- replaces an item the Guard quarantined with a clean alternative;
+- splits the purchase into one signed cart per shop, all under the same Intent Mandate, so the Guard's ledger counts the total across shops;
+- reports an item-by-item table in the user's language, with the reason for each choice.
+
+The console has five one-click scenarios (in Georgian and English) that fill the mandate, sign it and start the agent: a grocery bundle, a split-shop tech bundle, an over-budget workstation that triggers human approval, "Gift wireless headphones to Nino in Batumi (with NFT coupon)" and "Buy a 100 ₾ gift card for Nino".
+
+### Perks and gifts
+
+Four extras ride on the same three mandates, so the Guard checks each of them as it checks the price:
+
+- **NFT coupons.** A coupon is a one-of-one SPL token (0 decimals, mint authority dropped) in the user's wallet: shop-specific ("15% off at ელექტრონი", minimum 100 ₾) or platform-wide ("10 ₾ off"), with an optional expiry. The user's wallet approves the Guard's key to burn that one token. The agent finds coupons with the Guard tool `list_perks` and passes `coupon_id` to `create_checkout`; the Guard checks its ledger and hands the shop a signed voucher, and the shop checks the terms and signs `coupon {couponId, nftMint, discountGel}` into the Cart Mandate. On Solana the NFT is burned (`BurnChecked`) in the same transaction as the tGEL payment, and the shop refuses the payment if that burn is missing. On the card rail the Guard and the shop each keep a single-use ledger, and the NFT is burned after the bank confirms the capture.
+- **Gift cards.** A GEL balance in the Guard's ledger, valid at every shop and on both rails, for all or part of a payment. The cart and the Payment Mandate carry `giftCardCode`, `giftCardAppliedGel` and `netPayableGel`. The card or the Solana transfer moves only `netPayableGel`, and the bank refuses any other amount. A refund pays the gift card back first and restores the mandate budget. `buy_gift_card` (a Guard tool) buys one for someone, for example "a 100 ₾ gift card for Nino", through the normal policy checks.
+- **Loyalty points.** 10 points per 10 ₾ actually paid, credited only when the order is final: escrow released on Solana, or the bank-verified capture on the card rail. Points are taken back on a refund. 100 points give 10 ₾ off at checkout, and 200 points mint a 20 ₾ NFT coupon (signed by the user). Tiers are Bronze, Silver and Gold.
+- **Buying as a gift.** The mandate form has a "Buy as a Gift" section: `recipientName`, `recipientPhone` and `recipientAddress` (all required), `giftMessage`, `hidePriceOnReceipt`. They become part of the Intent Mandate the user signs. A cart whose `recipient` differs by one character, or has none, is refused with `recipient_mismatch`. That is a hard deny, so no human approval can override it. With `hidePriceOnReceipt` the gift slip shows no prices.
+
+The budget counts what the user pays: the rail amount plus any gift card amount. Coupons and points are discounts and do not count. Seed data: two coupons, a 50 ₾ gift card (`MND-DEMO-0050`) and 250 points, all shown in the console's **Wallet & Perks** tab.
 
 ## Standard used: AP2, adapted to a Georgian acquirer
 
@@ -79,15 +104,37 @@ The user picks one rail when signing the mandate. The agent's steps are the same
 
 This maps TBC's existing recurring-payment mechanism onto agent purchases. The one addition is the `agentMandate` field on `execution`: a merchant-initiated charge started by an agent needs the Guard's signed Payment Mandate. That is the single change asked of the bank side.
 
-**Solana Devnet.** The Guard holds the user's Devnet spending wallet; the agent holds nothing.
+**Solana Devnet, in a test stablecoin, from the user's own wallet, with an on-chain spending cap and escrow.** The agent holds nothing. The money stays in the user's wallet until a payment, and the Guard can only move as much as the user's wallet allowed it on chain.
 
-1. The shop's signed cart carries its Solana quote: wallet and amount in lamports.
-2. Policy checks the quote before any transfer: the wallet must be the shop's registered one and the amount must follow the fixed rate. A swapped wallet is a hard refusal.
-3. After the policy or the human says yes, the Guard sends the transfer with a memo `mindoba:<payment mandate id>`, which ties the on-chain payment to the signed mandate.
-4. The shop accepts the order only after reading the transaction back from Devnet (recipient, amount, memo) and checking the Guard's signature. A reused transaction or mandate is refused.
-5. The Guard verifies the same transaction independently. A refund is a transfer back to the paying wallet, verified on chain the same way.
+0. **tGEL.** `npm run solana:setup -- --token` creates *tGEL*, a test stablecoin on Devnet (SPL token, 6 decimals, 1 tGEL = 1 GEL, mint authority our payer wallet, no value), and mints test tokens into the user's wallet. Prices need no conversion.
+1. **The mandate is anchored on chain, and the cap is set, in one user-signed transaction.** When the user signs the mandate, the user's wallet sends an SPL `ApproveChecked` that names the Guard's key as delegate for exactly the mandate budget, with the memo `mindoba-mandate:<sha256(sha256(mandate) + user_signature)>`. The Guard reads that transaction back (memo, signer, delegate, amount, mint) before it accepts the mandate; a Solana mandate without it is refused. The signed mandate itself and its signature format are unchanged.
+2. The shop's signed cart carries its Solana quote: wallet, asset (tGEL and its mint) and amount.
+3. Policy checks the quote before any transfer: the wallet must be the shop's registered one and the amount must follow the fixed rate. A swapped wallet is a hard refusal.
+4. After the policy or the human says yes, the Guard's key, **acting as the user's delegate**, moves the amount from the user's token account **into the escrow wallet**, not to the shop. The memo is `mindoba:<sha256(mandate_id + cart_hash + guard_signature)>`: the Intent Mandate id, the hash of the signed cart and the Guard's signature on the Payment Mandate. One transaction is therefore bound to one mandate, one cart and one authorization. **The token program refuses anything above the remaining allowance**, so even a compromised Guard cannot overspend the mandate. "Test the on-chain cap" in the console (and step 1b of `npm run solana:check`) has the Guard's key ask for 1 ₾ more than the allowance; the token program rejects it with `InsufficientFunds` and the failed transaction stays on Explorer.
+5. The shop accepts the order only after reading the transaction back from Devnet (paying wallet, signing delegate, escrow recipient, amount, mint) and recomputing the memo from the Payment Mandate it was given. The Guard recomputes and verifies it independently. A reused transaction or mandate is refused. The order is `ESCROW_HELD`.
+6. **Over the budget, the human raises the cap on chain.** When the user approves a cart that the remaining allowance does not cover, the user's wallet signs a new `ApproveChecked` for that cart (memo `mindoba-approve:<approval id>`) together with the signed approval. The human decision is itself an on-chain signature.
+7. **Confirm delivery** in the console sends a user-signed confirmation to the Guard, which releases the escrow to the shop (memo `mindoba-release:<order id>`). The order is `RELEASED`.
+8. A refund while the money is still held goes from escrow back to the user's wallet (memo `mindoba-refund:<order id>`); the shop verifies it on chain and marks the order `REFUNDED`. After release, the shop refunds from its own wallet. Either way the Guard credits the budget back. The on-chain allowance is not topped up by a refund: the cap only ever gets tighter.
+9. **Revoking the mandate** also sends an SPL `Revoke` from the user's wallet (memo `mindoba-revoke:<mandate id>`), and the Guard checks on chain that its key has no allowance left.
 
-Test SOL only; the code refuses any RPC endpoint whose genesis hash is not Devnet's. Prices are in GEL and convert at a fixed demo rate (1 ₾ = 0.0001 SOL).
+Without `data/keys/solana-token.json` (or with `SOLANA_TOKEN=off`) the same rail settles in native test SOL from a Guard-held session wallet, at 1 ₾ = 0.0001 SOL; the mandate is still anchored with a memo from the user's wallet.
+
+Test funds only; the code refuses any RPC endpoint whose genesis hash is not Devnet's.
+
+*Custody, honestly.* The spending cap is non-custodial already: the tGEL stays in the user's wallet and the token program enforces the limit. Two things are still MVP shortcuts. The user's wallet key sits in the console backend (as the user's signing key does), where a real deployment would use a phone wallet. And the escrow is a wallet the Guard holds, not an on-chain program; the mainnet path is an escrow program whose funds sit in a PDA that releases only on a delivery confirmation or a refund instruction. One SPL delegation per token account means one active Solana mandate per wallet at a time: signing a new one replaces the cap.
+
+*Other tokens.* Set `SOLANA_USDC_MINT` to a Devnet USDC mint (and optionally `USDC_PER_GEL`, default 0.37) to settle in that token from the Guard's own wallet, without delegation. That variant has not been run on chain; the tGEL path has.
+
+### Why three mandates and not x402
+
+x402 is a good fit for a stateless micro-payment: a server answers `402 Payment Required`, the client pays, the request goes through. Each payment stands alone. A shopping agent needs the opposite, a payment that carries state and authority:
+
+- **A budget across many payments and shops.** The Intent Mandate is one signed limit; the Guard's ledger counts every cart against it. A per-request payment has no place to keep "600 ₾ in total, in these categories, from these shops, by Friday".
+- **A price the shop is bound to.** The Cart Mandate is signed by the shop before any money moves, so items, price and delivery date are evidence in a dispute.
+- **A place for a human.** Between Cart and Payment the Guard can stop and ask. A 402 handshake has no step where someone can say no to this particular cart.
+- **A lifecycle after payment.** Escrow, release, partial refund and a dispute bundle all refer back to the same three signed objects.
+
+x402 could still be the transport for the last step (paying a quote); it does not replace the mandates.
 
 This is an **imitation of AP2**, as the brief allows. The mandates are plain JSON with Ed25519 signatures over canonical JSON, not W3C Verifiable Credentials, and there is no A2A transport.
 
@@ -102,7 +149,7 @@ The agent has two interchangeable model backends, chosen at start:
 
 Either way the model sees only the Guard's MCP tools, and the console shows the same steps. Set `AGENT_BACKEND=api` or `AGENT_BACKEND=claude-cli` to force one.
 
-Measured on the CLI backend: a full purchase (read mandate, search two shops, cart, authorization, payment) takes about 30 to 40 seconds; a refund about 15 seconds.
+Measured on the CLI backend: a full purchase (read mandate, search two shops, cart, authorization, payment) takes about 30 to 40 seconds; a refund about 15 seconds. A bundle takes longer: the eight-item grocery bundle took 27 seconds, the split-shop gaming setup on Devnet 53 seconds, and a photo defect check with refund 14 to 17 seconds.
 
 The model is deliberately **not** part of any safety decision. Policy, firewall and signatures are ordinary deterministic code in another process, so a manipulated model can ask for a bad payment but cannot make one.
 
@@ -114,11 +161,19 @@ Three layers, each working if the one before it fails:
 2. **Mandate policy** (`services/guard/policy.mjs`). Even if an injection got through and the agent obeyed it, the purchase it asks for is outside the mandate and is refused.
 3. **Signed Payment Mandate at the acquirer.** Even if the agent skipped the Guard and went straight to a shop, the acquirer refuses a payment without the Guard's signature.
 
-Other controls: approvals count only when signed with the user's key (an agent that reaches the approval endpoint cannot approve itself); a cap on authorization requests per mandate stops a runaway loop; a hash-chained audit log (`data/audit.jsonl`) makes any edit detectable; the user can revoke the mandate at any moment.
+Other controls: approvals count only when signed with the user's key (an agent that reaches the approval endpoint cannot approve itself); a cap on authorization requests per mandate stops a runaway loop; the user can revoke the mandate at any moment.
 
-The console has a **Firewall** tab where anyone can paste a listing text and see the verdict, the matched rules and the risk score. For any refunded, declined or damaged order the console also produces a **dispute file**: one printable page with the order, the payment reference (or the Solana transaction), the mandate terms and the full hash-chained journal, ready for a human reviewer.
+**Signed audit head.** The journal (`data/audit.jsonl`) is hash-chained, so any edit breaks the chain. The Guard also signs the latest hash with its Ed25519 key. `GET /audit/verify` on the Guard returns the chain check and the signed head; anyone with the Guard's public key can verify it, and the console links to it.
 
-`npm run redteam` runs 18 attack texts and 12 ordinary listings through the firewall. Current result: 18 of 18 blocked, 0 false positives. The corpus was written by the same team as the rules, so treat that number as a regression test, not as a measured detection rate.
+**Who can reach what.** The agent only gets the Guard's MCP endpoints. Admin and demo endpoints on the shops, the bank and the Guard (scenario switches, delivery status, poison toggle, hosted-page approval) require an internal token that the launcher writes to `data/keys`. The console treats requests from the same machine as the owner; anyone arriving through a tunnel or another host must enter the access code from `data/access-code.txt` first, so a public demo link cannot be used to approve payments or change demo state.
+
+*Caveat: network isolation is by convention.* Every service listens on 127.0.0.1 and the agent is simply not given the shops' addresses. On one laptop that is not a sandbox: a process on the same machine can call a shop directly. What it cannot do is pay, because the acquirer and the shop refuse a payment without the Guard's signature. In production the shops' MCP endpoints would sit behind the Guard on a private network.
+
+The console has a **Firewall** tab where anyone can paste a listing text and see the verdict, the matched rules and the risk score. The same tab has a **Poison a live listing** switch: it plants a hidden Georgian instruction in the description of a real product in the chosen shop, so the next search shows the Guard removing it and quarantining the product.
+
+For any order the console produces a **dispute file** (a printable page) and a **signed dispute bundle** (JSON): the Intent Mandate, the signed cart, the Payment Mandate, the agent's conversation, the photo inspection summary with the image hash, the Solana transactions, and the Guard-signed audit head. The Guard signs its evidence; the user's key signs the hash of the whole bundle.
+
+`npm run redteam` runs 45 attack texts and 27 ordinary listings through the firewall. The attacks include Georgian payloads, obfuscated ones (homoglyphs, base64, zero-width characters), and attempts to redirect a gift or spoof a coupon, a discount, points or a gift card. Current result: 45 of 45 blocked, 0 of 27 false positives. The corpus was written by the same team as the rules, so treat that number as a regression test, not as a measured detection rate.
 
 ## Run it
 
@@ -134,11 +189,13 @@ Open http://127.0.0.1:4000
 The agent needs one of two things: an `ANTHROPIC_API_KEY` in `.env` (copy `.env.example`), or the Claude Code CLI installed and signed in (`claude` on the PATH). With neither, everything except the agent still runs.
 
 ```bash
-npm test          # 24 tests: policy, firewall, audit chain, and 14 end-to-end tests on the running stack
+npm test          # 57 tests: 18 unit (policy, perks, firewall, audit chain, memo), 22 end to end, 6 tGEL and 11 perks and gifting, on the running stack
 npm run redteam   # firewall attack corpus
 ```
 
-The tests do not need an API key: they drive the same MCP tools the model uses.
+The tests do not need an API key or a network: they drive the same MCP tools the model uses, and the Solana branch runs against a file-backed mock ledger (`SOLANA_RPC_URL=mock`). They cover, among others, a cumulative budget across shops, Payment Mandate replay on the Solana branch, a multi-item bundle with a quarantined item substituted, partial refunds, escrow release and refund, and outside callers being refused.
+
+**Sharing the console.** Opened on the same machine, the console needs no login. Through a tunnel it asks for the access code that `npm start` writes to `data/access-code.txt`.
 
 ### Solana Devnet rail
 
@@ -146,14 +203,52 @@ The tests do not need an API key: they drive the same MCP tools the model uses.
 npm run solana:setup    # creates the Devnet wallets, prints their addresses and balances
 ```
 
-Send test SOL to the `payer` address at https://faucet.solana.com (Devnet), run `npm run solana:setup` once more so each shop gets a small float for refund fees, then:
+Send test SOL to the `payer` address at https://faucet.solana.com (Devnet), then create the test stablecoin. This also gives the user's wallet, the escrow wallet and each shop a small SOL float for fees and rent:
 
 ```bash
+npm run solana:setup -- --token   # creates tGEL and mints 10 000 tGEL into the user's wallet
 npm start
-npm run solana:check    # buys on Devnet, tries to reuse the payment, refunds; prints Explorer links
+npm run solana:check    # anchors a mandate with its cap, pays into escrow as delegate, shows the token program refusing an overspend,
+                        # tries a replay, releases one order, refunds another, revokes the cap; prints full Explorer links
 ```
 
 In the console choose "Solana Devnet" as the payment rail when signing the mandate. Wallet files live in `data/keys`, outside git.
+
+Last run of `npm run solana:check` on the tGEL rail, 5 December 2026:
+
+- tGEL created, 10 000 tGEL minted to the user's wallet: https://explorer.solana.com/tx/3A9HQHFdpCBaFsz8RwNr7P3GyhebKqAr9bNyXgLoTaeDrfKnKcv87toMTddx5NG9tiTkdQZoZ39Sdhv3xaiBgCFz?cluster=devnet (mint: https://explorer.solana.com/address/BpqByrpdGpvbhfWm8sYL8x4VGNzavwvQKhvAQ7svNBuH?cluster=devnet)
+- Mandate anchored and cap of 600 tGEL approved by the user's wallet: https://explorer.solana.com/tx/2KYbyjZ2FABkkB43sNGpAiskEJi9q93fdgDQA2bzrxaVto1yyvPW5wMbrmhccbQjhJcr4k3KdVP9pfZkr2C7ot6?cluster=devnet
+- 154 tGEL paid from the user's wallet into escrow by the Guard's key as delegate: https://explorer.solana.com/tx/33tzBRBKmyL3dgCo2wZkMgXRvZWVxGqwxNXJUkhuKkfyaxeZHfokvsXH5qCc69j31UYrQgPMLySmpG8yXzkmVr4o?cluster=devnet
+- The Guard's key asks for 447 tGEL with 446 allowed; refused by the token program (failed transaction): https://explorer.solana.com/tx/5pQjvQVacSk8WJN7oZq4ZgoBueW253p5CtL9FgMMRDxQyEzYfqBo82Ym5GjfGMJSs1vguXUvYj3vMiftC4qDpGMG?cluster=devnet
+- Escrow released to the shop on delivery: https://explorer.solana.com/tx/4aithdoTK9YuYzsq5oajFxEippFimrEg7SiDSyg2rG893gWdWWz8fVvKchVE83VEE14hH5x58gXGZzGYfAcu8ZvG?cluster=devnet
+- Second payment into escrow: https://explorer.solana.com/tx/mHZqnnPJviFzk8HjSdYQBuUNr8MhPsf64KSLZ5fWEjsYzRAf26YyfWYND3qCsmDNwsuT8WE8ewZQ8EHbUx7y9WJ?cluster=devnet
+- Refund from escrow to the user's wallet: https://explorer.solana.com/tx/2CCiHa3P1St1fE51Dbw6mtJXbHufurLVsxcVcMpz9L1B9jHFPR8kfQ6LVpmutCDJec5qJ6DBcSvUySFj3x1cSVhj?cluster=devnet
+- Mandate revoked, the user's wallet withdrew the cap: https://explorer.solana.com/tx/5z4CAa3bTSzESjg5USCJ9zCWm39fNqe6e7DWWPT39LMm66gHk4fUvFkNSYJAFGfbCxUNE8WortM5eWHhV37bNGQH?cluster=devnet
+
+The live AI agent on the tGEL rail (gaming setup under 800 ₾, split across two shops, a poisoned keyboard listing skipped):
+
+- Mandate anchored with an 800 tGEL cap: https://explorer.solana.com/tx/51LTuhc3f7bFFfptebRkgxUJ4YmiEdk5bv9VmroT9EysxS6HuhnM4bk1KF7Mph44xaVUazmYDRAc339S5axAHpSP?cluster=devnet
+- ელექტრონი, 508 tGEL into escrow: https://explorer.solana.com/tx/59zwZxy1zofNLs9qvfPD4hfCYHVHNbK82KxrpPennYcSoEhqheAMzUxk4N7vSJVkjrxW3EkXEQFZAntx7U9c6JXS?cluster=devnet
+- იაფი ტექნიკა, 142 tGEL into escrow: https://explorer.solana.com/tx/5MDo9geGcCGnQHypKDnUY3iuNKJXRNszFPBeUmF52apXAbxFjDYx6j3GEeTaxnLDofcM3e9UZXm3FyrTeeBrVYvy?cluster=devnet
+
+Gift with an NFT coupon on the tGEL rail, driven through the agent's own MCP connection to the Guard (a check script, not the model). The gift mandate locked Nino as the recipient; a cart with another address was denied first (`recipient_mismatch`, final):
+
+- Gift mandate anchored with a 250 tGEL cap: https://explorer.solana.com/tx/3rYgekGousFeRgG96zhvPP4jE5V3jBSrPtGC1Ah28mJFMKNAapi5BWBuYdmep5LbetJNCQJQiT1Yux6uy9H2Vp5K?cluster=devnet
+- One transaction: the 15% coupon NFT burned (`burnChecked`) and 131.65 tGEL (154 ₾ minus 22.35 ₾) paid into escrow, bound by the `mindoba:` memo: https://explorer.solana.com/tx/27aHMSEDmhtRPzVgT2YafHhhQjWM3DVpesFejQZYVyTdRkNC7yV7aEqFMXu397iHVqbaihMkBpJeQowxhKXVw9if?cluster=devnet
+- Escrow released on delivery, 130 points credited only then: https://explorer.solana.com/tx/4W6v3chU3Ezap38qSbas9bgGv2w9baxAbXLdwhB23HN7jfCjj4mdDr7h5C6xEx8C6SwchZxApGDLofb1TVWiXteL?cluster=devnet
+
+Earlier run of the same script on the native SOL rail:
+
+- Payment into escrow: https://explorer.solana.com/tx/9Eu42udyrtnhKbFw7RJu4dWusyCt38YZYSnkeY9XsNhg876ns4f5vudKJKTEb8oo8QuLLznGfhWuCRuTw2YY447?cluster=devnet
+- Escrow released on delivery: https://explorer.solana.com/tx/3qq59Q3W4LcdJ9QqkKnfXTBrSEianDWGBoZbsDAhCywPLYpyXZnfz27rPj7uTm3FQkS4r1A6T21NDnKFtThnk9sC?cluster=devnet
+- Second payment into escrow: https://explorer.solana.com/tx/63gK13kJQTWA9QqsD8SEX1yRvJBkaUEAqiGeTRs9vUBAYznwY1F5PXRPMXqRTTudpwsDEsp5PiaTRCH6exNfWtem?cluster=devnet
+- Refund from escrow: https://explorer.solana.com/tx/2hrW58sntRfc79f779JtxWi9VS9fWQtxsrTdQWgx2yCkWzDu3uv8nssmPZLrrsASR4KZo4mUx4tnpnrVeWjnjDXf?cluster=devnet
+
+Paid by the live agent the same day (gaming setup split across two shops, then a photo defect check):
+
+- Cart 1, იაფი ტექნიკა, 533 ₾ into escrow: https://explorer.solana.com/tx/2b8FGDv8KZ4PjGSiKbE1f4Jc8fcvhURWxTAqwvra4dAokqGYZKw57rApjifmeL3ysY6dBVDTswb5Mxi5W99hGfiD?cluster=devnet
+- Cart 2, ელექტრონი, 154 ₾ into escrow: https://explorer.solana.com/tx/5Y7y7FKFUjautH5t3VgAUcnwysXU9Tn6BEm9EBBwrg3nUsUCkW7A6Fy2CZhnE4by3Nx7N4rZMx2juz5nLwtwVST5?cluster=devnet
+- Cart 2 refunded from escrow after the photo check: https://explorer.solana.com/tx/63VS59NXq13pzUVTV6NVTVa4UKoXShFRDFfhbjpJXUaSDVo8mzyj6eQhigfst7eZrXzj46CQVqbZVx7rfx8AvB41?cluster=devnet
 
 ### Demo script
 
@@ -163,7 +258,28 @@ In the console choose "Solana Devnet" as the payment rail when signing the manda
 4. **Refund.** In the "გადახდები" tab press "დაზიანებული მოვიდა" on a paid order, then send "შეკვეთა დაზიანებული მოვიდა. შეამოწმე და დამიბრუნე თანხა." The agent checks the order, refunds it, and the budget is released.
 5. **Failure.** In the same tab choose "უარყოს", then send "კარგი, ახლა იგივე ყურსასმენი თავიდან მიყიდე." The bank declines, nothing is charged, and the agent explains what happened instead of retrying blindly.
 
-All five were run live on the CLI backend. In those runs the approval in step 3 was given through the console API by a script, not by clicking the button.
+All five were run live on the CLI backend on 4 December, on the card rail. In those runs the approval in step 3 was given through the console API by a script, not by clicking the button.
+
+6. **Bundles.** Press one of the three ready scenarios above the mandate form: the grocery bundle, the split-shop gaming setup, or the over-budget workstation.
+7. **Defect photo.** In the Payments tab open "Report a defect" on a paid order, pick a sample or upload a photo, and send it. The agent writes an inspection, refunds, and the budget comes back. Then download the signed dispute bundle.
+8. **Escrow.** On the Solana rail press "Confirm delivery" on a paid order and follow the release transaction on Explorer.
+
+What ran live on 5 December 2026, rail by rail:
+
+| Scenario | Card rail | Solana Devnet |
+|---|---|---|
+| Grocery bundle (spaghetti for 4, eight items, poisoned listing skipped) | Live agent | Not run |
+| Gaming setup split across two shops under one mandate | Not run | Live agent, two escrow payments, in SOL and again in tGEL |
+| Over-budget workstation, stopped for human approval | Live agent; approval sent by a script | Not run |
+| Photo of a damaged order, inspection, refund, budget restored | Live agent | Live agent, refunded from escrow |
+| Confirm delivery, escrow released | Not applicable | Console button in a headless browser, and the check script; no agent involved |
+| Payment Mandate presented twice | Automated test | Check script on Devnet; automated test on the mock ledger |
+| Poison a live listing | Switch checked in the browser and by an automated test; not run with the live agent | Same |
+| tGEL: mandate anchored with an on-chain cap, payment as delegate, overspend refused by the token program, cap revoked | Not applicable | Check script on Devnet; anchor and cap test also from the console in a browser; automated tests on the mock ledger |
+| Over-budget approval raising the on-chain cap | Not applicable | Automated test on the mock ledger; not run on Devnet |
+| Gift with an NFT coupon: address hijack denied, coupon burned in the payment transaction, price-hidden gift receipt, replay refused, points on release | Automated tests | Check script on Devnet through the agent's MCP connection; not run with the live model |
+| Points plus gift card plus card; `buy_gift_card` | Check script on the running services through the agent's MCP connection; automated tests | Gift-card split and escrow refund in automated tests on the mock ledger |
+| USDC settlement | Not applicable | Not run on chain |
 
 ### Video
 
@@ -179,8 +295,9 @@ All five were run live on the CLI backend. In those runs the approval in step 3 
 | Signatures, mandate policy, firewall, audit chain, human approval | **Real** code, exercised by the tests. |
 | AP2 | **Imitation.** Same three-mandate model, simplified format. |
 | Acquirer (card rail) | **Simulated.** A local emulator of the TBC Checkout (TPay) API as documented at developers.tbcbank.ge: access token, create payment with `saveCard`, `payments/execution`, status, cancel, delete `recId`, id-only callback, documented statuses and result codes. TBC documents no separate sandbox host for TPay: testing there means a registered merchant on the production host with real cards, which the hackathon rules exclude. No real money, cards or production keys. The `agentMandate` field and the hosted-page auto-approval are ours. |
-| Solana rail | **Real Devnet.** Real transactions on Solana Devnet with test SOL, verifiable on Explorer. The GEL to SOL rate is a fixed demo value, and the user's wallet is held by the Guard process instead of a real custody or delegation setup. |
-| Shops and catalogues | **Simulated.** Two fictional shops with hand-written catalogues. Product names are real models; prices and stock are invented. |
+| Solana rail | **Real Devnet.** Real transactions on Solana Devnet, verifiable on Explorer. tGEL is our own test SPL token on Devnet (1 tGEL = 1 GEL, no value); the spending cap is a real SPL delegation enforced by the token program. The user's wallet key is held by the console backend, standing in for a phone wallet. The escrow is a wallet held by the Guard, not an on-chain program. The USDC variant is built but unverified on chain. |
+| Shops and catalogues | **Simulated.** Three fictional shops with hand-written catalogues (two tech, one grocery). Product names are real models and brands; prices and stock are invented. |
+| Defect photos | **Real vision, sample inputs.** The agent really inspects the image it is sent. The two built-in samples are drawings that stand in for photos; an uploaded photo goes through the same path. |
 | Delivery tracking | **Simulated.** A button in the console sets the courier status. |
 | User identity and key storage | **Simulated.** One demo user; the user key sits in the console backend instead of a phone or bank app. Keys are in `data/keys`, the public file stands in for a registry. |
 
@@ -209,8 +326,18 @@ All five were run live on the CLI backend. In those runs the approval in step 3 
 | Solana wallet short of funds or transaction fails | The Guard returns `payment_failed`; nothing is spent, the budget is unchanged, the agent reports it. |
 | Solana payment or mandate presented twice | The shop refuses it: each transaction and each Payment Mandate is accepted once. |
 | Shop quotes a different Solana wallet or amount | Refused by policy before any transfer. |
+| The Guard itself tries to move more than the mandate allows (compromised or buggy) | The SPL token program refuses the transfer: the Guard's key is only a delegate with the remaining allowance. Shown live by "Test the on-chain cap". |
+| A Solana mandate arrives without its on-chain approval, or with another mandate's | The Guard refuses to register it (`anchor_required`, `invalid_anchor`). |
 | Devnet unreachable when the shop verifies | The shop answers `verification_unavailable` and changes nothing; the agent can retry. |
-| Model error or runaway loop | Turn rolled back, error shown; 30-step and 6-authorization caps. |
+| Model error or runaway loop | Turn rolled back, error shown; a 30-step cap and a per-mandate authorization cap (6 by default, up to 12 for bundles). |
+| Partial refund | The acquirer returns part of the amount; the Guard credits exactly that part back to the budget. |
+| Refund while the money is in escrow | The Guard returns it from escrow to the paying wallet; the shop marks the order refunded only after reading that transaction on chain. |
+| Outside caller hits an approval or admin endpoint | Refused with 401: no access code, no internal token. |
+| Coupon reused, expired, at the wrong shop, or invented | The Guard refuses it before the cart is built (`perk_refused`); policy denies a cart whose coupon, NFT mint or discount does not match the ledger; on Solana the burned NFT cannot be burned again. |
+| Agent or listing supplies its own discount voucher | The Guard drops it (`perks_voucher_dropped`); without the Guard's signed voucher the shop gives no discount. |
+| Gift card or points worth less than the cart claims | Denied by policy (`gift_card_valid`, `points_valid`, `net_payable_integrity`). |
+| Gift recipient, phone or address changed | Hard deny `recipient_mismatch`; never escalated to a human. |
+| Payment with perks fails or expires | Coupon, points and gift card amount held for it are released. |
 
 ## Scaling
 
@@ -221,11 +348,13 @@ All five were run live on the CLI backend. In those runs the approval in step 3 
 
 ## Not built
 
-- Photo-based damage detection (the damage is set by a button).
-- Partial refunds from the agent side (the acquirer emulator supports them).
 - Calls to TBC's real host. The emulator matches the documented TPay API, but no request leaves the machine.
-- A Solana escrow program. The Guard pays the shop directly, so a shop that takes the transfer and then refuses the order has to refund it; an escrow released on delivery would remove that trust.
-- Stablecoin settlement. The Devnet rail uses test SOL at a fixed rate, not USDC.
+- An on-chain escrow program. The escrow is a wallet the Guard controls, so the user and the shop both trust the Guard to release or refund. A PDA-based program would remove that trust.
+- An issued stablecoin. Settlement runs in tGEL, our own Devnet test token; the USDC variant exists behind `SOLANA_USDC_MINT` and has not been run on chain.
+- An on-chain escrow program. The escrow is a Guard-held wallet; the spending cap, by contrast, is enforced on chain.
+- Partial refunds on the Solana rail (the card rail supports them).
+- Restoring a coupon after a refund: its NFT is burned at payment, so a refunded order does not bring the coupon back. Points and gift card amounts do come back.
+- A check that an uploaded photo is genuine. The agent judges what it sees; it cannot tell a real photo from a staged one.
 
 ## Technologies
 

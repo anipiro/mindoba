@@ -13,13 +13,14 @@ try {
 
 const BASE = Number(process.env.PORT_BASE || 4000);
 
-/** Merchant ids double as their sandbox bank client ids. */
-export const MERCHANTS = ['eleqtroni', 'iafi-teqnika'];
+/** Merchant ids double as their sandbox bank client ids. Two tech shops and one grocery shop. */
+export const MERCHANTS = ['eleqtroni', 'iafi-teqnika', 'sakhli-market'];
 
 export const PORTS = {
   console: BASE,
   eleqtroni: BASE + 101,
   'iafi-teqnika': BASE + 102,
+  'sakhli-market': BASE + 103,
   bank: BASE + 200,
   guard: BASE + 300,
   agent: BASE + 400,
@@ -36,3 +37,6 @@ export const sandboxSecret = (clientId) => `sandbox-secret-${clientId}`;
 
 export const APPROVAL_TIMEOUT_MS = Number(process.env.APPROVAL_TIMEOUT_MS || 240_000);
 export const PAYMENT_MANDATE_TTL_MS = 5 * 60_000;
+
+/** Every product category a shop can list. Mandates name a subset. */
+export const CATEGORIES = ['audio', 'peripherals', 'monitors', 'accessories', 'home', 'groceries', 'gift_cards'];

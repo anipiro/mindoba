@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+  <rect width="800" height="600" fill="#d9d4cb"/>
+  <rect y="430" width="800" height="170" fill="#b9a98f"/>
+  <path d="M0 430h800" stroke="#9c8c72" stroke-width="3"/>
+  <ellipse cx="410" cy="500" rx="300" ry="34" fill="#8f7f66" opacity=".45"/>
+  <!-- box body: right side crushed inwards -->
+  <path d="M150 210 L470 190 L470 480 L150 490 Z" fill="#c69a62"/>
+  <path d="M470 190 L640 250 L600 330 L655 400 L628 470 L470 480 Z" fill="#a97f4b"/>
+  <path d="M150 210 L300 150 L610 172 L640 250 L470 190 Z" fill="#d8b07a"/>
+  <!-- crush folds on the right face -->
+  <path d="M640 250 L560 300 L600 330 L540 380 L655 400" fill="none" stroke="#6f4f29" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M560 300 L490 290 M540 380 L480 400 M600 330 L520 345" stroke="#7d5b31" stroke-width="3"/>
+  <path d="M600 330 L655 400 L628 470 L575 440 Z" fill="#8a6537"/>
+  <!-- torn, punctured corner on the front -->
+  <path d="M150 490 L150 400 L205 425 L190 455 L250 470 L235 487 Z" fill="#5d4324"/>
+  <path d="M150 400 L205 425 L190 455 L250 470" fill="none" stroke="#f1dfc0" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M330 300 l34 -22 l14 30 l36 6 l-24 26 l10 34 l-34 -14 l-30 20 l2 -36 l-28 -22 z" fill="#4a3319"/>
+  <path d="M330 300 l34 -22 l14 30 l36 6" fill="none" stroke="#f1dfc0" stroke-width="3"/>
+  <!-- tape, split open -->
+  <path d="M296 152 L318 152 L300 205 L276 207 Z M290 215 L312 213 L300 300 L282 300 Z" fill="#e9dfc9" opacity=".9"/>
+  <!-- water stain -->
+  <path d="M170 330 q40 -40 90 -10 q30 30 0 60 q-50 30 -90 -10 z" fill="#8f6a3a" opacity=".55"/>
+  <!-- labels -->
+  <g transform="rotate(-3 380 250)">
+    <rect x="300" y="215" width="150" height="54" fill="#fff" stroke="#b3261e" stroke-width="4"/>
+    <text x="375" y="252" text-anchor="middle" font-family="Arial, sans-serif" font-weight="700" font-size="28" fill="#b3261e">FRAGILE</text>
+  </g>
+  <g transform="translate(180 240)" stroke="#3b2a14" stroke-width="5" fill="none" stroke-linecap="round">
+    <path d="M0 40 h44 M22 40 v-26 M8 14 h28 l-6 -14 h-16 z"/>
+  </g>
+  <text x="372" y="455" text-anchor="middle" font-family="Arial, sans-serif" font-weight="700" font-size="22" fill="#3b2a14">WIRELESS HEADSET</text>
+  <!-- a cracked plastic part showing through the hole -->
+  <path d="M345 308 l28 8 l-6 22 l-26 -8 z" fill="#1c2233"/>
+  <path d="M352 312 l12 20" stroke="#cfd6e6" stroke-width="2"/>
+</svg>

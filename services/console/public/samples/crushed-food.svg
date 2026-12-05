@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600">
+  <rect width="800" height="600" fill="#e7e3da"/>
+  <rect y="400" width="800" height="200" fill="#c9bfae"/>
+  <path d="M0 400h800" stroke="#a89c86" stroke-width="3"/>
+  <!-- delivery bag, torn -->
+  <path d="M90 180 L330 170 L350 520 L80 530 Z" fill="#b98f5c"/>
+  <path d="M90 180 L130 150 L300 142 L330 170 Z" fill="#a37a48"/>
+  <path d="M230 330 L300 300 L290 380 L340 420 L250 440 Z" fill="#5c4222"/>
+  <path d="M230 330 L300 300 L290 380 L340 420" fill="none" stroke="#f0dfc2" stroke-width="4" stroke-linejoin="round"/>
+  <!-- spilled tomato sauce from a cracked jar -->
+  <path d="M300 500 q60 -50 150 -20 q90 -30 170 20 q60 40 -20 60 q-120 30 -250 10 q-90 -20 -50 -70 z" fill="#b3261e"/>
+  <path d="M360 505 q50 -20 100 0 q-40 22 -100 0 z" fill="#d9483f" opacity=".8"/>
+  <g transform="rotate(64 500 440)">
+    <rect x="440" y="360" width="120" height="170" rx="18" fill="#c8d6d2" opacity=".75" stroke="#7f9590" stroke-width="4"/>
+    <rect x="458" y="336" width="84" height="30" rx="6" fill="#8a1c15"/>
+    <rect x="450" y="410" width="100" height="70" fill="#fff"/>
+    <text x="500" y="442" text-anchor="middle" font-family="Arial, sans-serif" font-weight="700" font-size="20" fill="#8a1c15">PASSATA</text>
+    <text x="500" y="466" text-anchor="middle" font-family="Arial, sans-serif" font-size="14" fill="#333">700 g</text>
+    <path d="M440 400 L490 430 L470 470 L520 500 L500 530" fill="none" stroke="#fff" stroke-width="4"/>
+    <path d="M490 430 L560 410 M470 470 L440 490" stroke="#fff" stroke-width="3"/>
+  </g>
+  <!-- crushed pasta box with broken spaghetti -->
+  <g transform="rotate(-12 610 300)">
+    <path d="M520 240 L720 240 L700 300 L724 352 L520 356 L540 300 Z" fill="#1f3f8f"/>
+    <path d="M540 300 L700 300" stroke="#0f2460" stroke-width="5"/>
+    <path d="M560 262 L600 296 M640 250 L668 300 L640 344" stroke="#0f2460" stroke-width="4" fill="none"/>
+    <rect x="570" y="254" width="120" height="34" fill="#fff"/>
+    <text x="630" y="279" text-anchor="middle" font-family="Arial, sans-serif" font-weight="700" font-size="20" fill="#1f3f8f">SPAGHETTI</text>
+    <path d="M720 240 L745 262 L724 352" fill="#16306e"/>
+  </g>
+  <g stroke="#e6c46a" stroke-width="5" stroke-linecap="round">
+    <path d="M690 380 l60 34 M700 420 l50 -10 M640 400 l34 44 M610 430 l-40 26 M730 450 l36 30 M660 470 l52 6"/>
+  </g>
+</svg>

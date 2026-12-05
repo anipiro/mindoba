@@ -35,7 +35,7 @@ function resultText(content) {
  * Runs one user turn. `session.cli` keeps the CLI conversation id between turns.
  * Emits the same events as the API loop, so the console does not know the difference.
  */
-export async function runTurnWithCli({ session, text, emit }) {
+export async function runTurnWithCli({ session, text, image, emit }) {
   const workdir = path.join(DATA_DIR, 'agent-cli', session.id);
   fs.mkdirSync(workdir, { recursive: true });
   const promptFile = path.join(workdir, 'system-prompt.txt');
@@ -56,6 +56,8 @@ export async function runTurnWithCli({ session, text, emit }) {
     '--print',
     '--output-format', 'stream-json',
     '--verbose',
+    // With a picture the message goes in as a structured block list instead of plain text.
+    ...(image ? ['--input-format', 'stream-json'] : []),
     '--mcp-config', mcpFile,
     '--strict-mcp-config',
     '--system-prompt-file', promptFile,
@@ -73,7 +75,20 @@ export async function runTurnWithCli({ session, text, emit }) {
   }
 
   const child = spawn(BINARY, args, { cwd: workdir, env, stdio: ['pipe', 'pipe', 'pipe'] });
-  child.stdin.end(text);
+  child.stdin.end(
+    image
+      ? `${JSON.stringify({
+          type: 'user',
+          message: {
+            role: 'user',
+            content: [
+              { type: 'image', source: { type: 'base64', media_type: image.media_type, data: image.data } },
+              { type: 'text', text },
+            ],
+          },
+        })}\n`
+      : text,
+  );
 
   let stderr = '';
   child.stderr.on('data', (chunk) => (stderr += chunk));

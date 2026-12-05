@@ -1,5 +1,6 @@
 // A very small HTTP router on node:http: JSON bodies, CORS, path params and SSE.
 import http from 'node:http';
+import { loadInternalToken } from './crypto.mjs';
 
 export class HttpError extends Error {
   constructor(status, code, message, extra = {}) {
@@ -102,11 +103,22 @@ export function createApp(name) {
   };
 }
 
-/** fetch + JSON with a readable error. */
+export const INTERNAL_HEADER = 'x-mindoba-internal';
+
+/** Guards a demo or admin endpoint: only a local service (or the authenticated console) may call it. */
+export function requireInternal(req) {
+  const token = loadInternalToken();
+  if (!token || req.headers[INTERNAL_HEADER] !== token) {
+    throw new HttpError(401, 'internal_only', 'This endpoint accepts calls from the Mindoba services only');
+  }
+}
+
+/** fetch + JSON with a readable error. Calls between local services carry the internal token. */
 export async function call(target, { method = 'GET', body, headers = {}, timeout = 15_000 } = {}) {
+  const token = target.startsWith('http://127.0.0.1:') ? loadInternalToken() : null;
   const response = await fetch(target, {
     method,
-    headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
+    headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(token ? { [INTERNAL_HEADER]: token } : {}), ...headers },
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(timeout),
   });

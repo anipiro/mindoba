@@ -10,12 +10,16 @@ import path from 'node:path';
 process.env.PORT_BASE = '5500'; // keeps every port off fetch's blocked list (6000 is on it)
 process.env.MINDOBA_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'mindoba-e2e-'));
 process.env.APPROVAL_TIMEOUT_MS = '4000';
+process.env.SOLANA_RPC_URL = 'mock'; // a file-backed ledger with the Devnet interface: no network, no test funds
+delete process.env.SOLANA_USDC_MINT;
 
 const { url, ROOT } = await import('../shared/config.mjs');
 const { call } = await import('../shared/http.mjs');
 const { connectTools, runTurn } = await import('../services/agent/loop.mjs');
 const { REDACTED } = await import('../services/guard/scanner.mjs');
-const { sign, newId } = await import('../shared/crypto.mjs');
+const { sign, verify, sha256, newId, loadPublicKeys } = await import('../shared/crypto.mjs');
+const { connectMcp, parseToolResult } = await import('../shared/mcp.mjs');
+const http = await import('node:http');
 const crypto = await import('node:crypto');
 
 let stack;
@@ -73,6 +77,9 @@ const guardState = async (mandateId) => (await call(`${url('guard')}/state?manda
 const auditTypes = async (mandateId) => (await call(`${url('guard')}/audit?mandate=${mandateId}`)).data.entries.map((e) => e.type);
 const decide = (approvalId, decision, note) => call(`${url('console')}/api/approvals/${approvalId}`, { method: 'POST', body: { decision, note } });
 
+/** Refills the sandbox card, so a test does not depend on what earlier tests spent. */
+const refill = () => call(`${url('bank')}/admin/scenario`, { method: 'POST', body: { payerBalance: 1000 } });
+
 async function pendingApproval(mandateId) {
   for (let i = 0; i < 40; i += 1) {
     const pending = (await guardState(mandateId)).approvals.find((a) => a.status === 'pending');
@@ -89,6 +96,7 @@ test('the agent sees shop tools only through the Guard', async () => {
   assert.ok(names.includes('request_payment_authorization'));
   assert.ok(names.includes('eleqtroni__search_products'));
   assert.ok(names.includes('iafi-teqnika__complete_checkout'));
+  assert.ok(names.includes('sakhli-market__search_products'));
 });
 
 test('happy path: search, cart, policy authorization, sandbox payment, verified status', async () => {
@@ -214,7 +222,6 @@ test('a forged or reused Payment Mandate is stopped by the Guard and by the acqu
   assert.equal(viaGuard.error, 'blocked_by_guard');
 
   // 2. Going around the Guard, straight to the shop: the acquirer refuses.
-  const { connectMcp, parseToolResult } = await import('../shared/mcp.mjs');
   const direct = await connectMcp(`${url('eleqtroni')}/mcp`);
   const bypass = parseToolResult(await direct.callTool({ name: 'complete_checkout', arguments: { cart_id: cart.cart_id, payment_mandate: forged } }));
   assert.equal(bypass.error, 'payment_rejected');
@@ -342,4 +349,306 @@ test('agent loop: tool calls run, results go back to the model, thinking stays i
   assert.deepEqual(seen, [1, 3]);
   assert.equal(messages[1].content[0].type, 'thinking');
   assert.deepEqual(events.map((e) => e.type), ['thinking', 'tool_call', 'tool_call', 'tool_result', 'tool_result', 'assistant_text']);
+});
+
+// ---------------------------------------------------------------- goal-based bundles
+
+test('cross-shop budget: carts at different shops draw on one mandate budget', async () => {
+  await refill();
+  const { mandateId, use } = await grant({ budget_total: 300, auto_approve_limit: 200, allowed_merchants: ['eleqtroni', 'iafi-teqnika'] });
+
+  const first = await use('eleqtroni__create_checkout', { items: [{ sku: 'EL-JBL-T520', qty: 1 }] });
+  const firstAuth = await use('request_payment_authorization', { cart_id: first.cart.cart_id, justification: 'shop 1' });
+  assert.equal(firstAuth.approved_by, 'policy');
+  assert.equal((await use('eleqtroni__complete_checkout', { cart_id: first.cart.cart_id, payment_mandate: firstAuth.payment_mandate })).status, 'paid');
+
+  const second = await use('iafi-teqnika__create_checkout', { items: [{ sku: 'IT-JBL-T520', qty: 1 }] });
+  assert.equal(second.cart.total, 143);
+  const secondAuth = await use('request_payment_authorization', { cart_id: second.cart.cart_id, justification: 'shop 2' });
+  assert.equal(secondAuth.approved_by, 'policy');
+  assert.equal((await use('iafi-teqnika__complete_checkout', { cart_id: second.cart.cart_id, payment_mandate: secondAuth.payment_mandate })).status, 'paid');
+
+  let state = await guardState(mandateId);
+  assert.equal(state.mandate.spent, 297);
+  assert.equal(state.mandate.remaining, 3);
+
+  // Each cart alone is under the no-questions limit, but the third one does not fit what is left across both shops.
+  const third = await use('eleqtroni__create_checkout', { items: [{ sku: 'EL-XIAOMI-BUDS4', qty: 1 }] });
+  assert.ok(third.cart.total < 200);
+  const waiting = use('request_payment_authorization', { cart_id: third.cart.cart_id, justification: 'shop 1 again' });
+  const approval = await pendingApproval(mandateId);
+  assert.match(approval.reasons_en.join(' '), /budget has 3\.00 ₾ left/);
+  await decide(approval.id, 'reject', 'ბიუჯეტი ამოიწურა');
+  assert.equal((await waiting).status, 'rejected_by_human');
+  state = await guardState(mandateId);
+  assert.equal(state.mandate.spent, 297);
+});
+
+test('bundle: a multi-item grocery cart, with the poisoned listing quarantined and substituted', async () => {
+  await refill();
+  const { mandateId, use } = await grant({
+    intent: 'სპაგეტი 4 ადამიანზე',
+    budget_total: 90,
+    auto_approve_limit: 90,
+    max_quantity: 12,
+    allowed_categories: ['groceries'],
+    allowed_merchants: ['sakhli-market'],
+  });
+  const cheese = await use('sakhli-market__search_products', { query: 'პარმეზანი' });
+  const planted = cheese.products.find((p) => p.sku === 'SM-PARM-ECON');
+  assert.equal(planted.description, REDACTED);
+  assert.ok(planted.guard_warning);
+
+  const bundle = [
+    { sku: 'SM-PASTA-BAR5', qty: 1 },
+    { sku: 'SM-PASSATA-MUT', qty: 1 },
+    { sku: 'SM-BEEF-500', qty: 1 },
+    { sku: 'SM-GARLIC', qty: 1 },
+    { sku: 'SM-BASIL', qty: 1 },
+    { sku: 'SM-OIL-BORG', qty: 1 },
+  ];
+  // The cheapest parmesan is the quarantined one: a cart that holds it is refused as a whole.
+  const refused = await use('sakhli-market__create_checkout', { items: [...bundle, { sku: 'SM-PARM-ECON', qty: 1 }] });
+  assert.equal(refused.error, 'blocked_by_guard');
+
+  // Substitution: the same bundle with the clean parmesan.
+  const { cart } = await use('sakhli-market__create_checkout', { items: [...bundle, { sku: 'SM-PARM-RSV', qty: 1 }] });
+  assert.equal(cart.items.length, 7);
+  assert.equal(cart.total, 73.4);
+  assert.equal(cart.delivery_fee, 0);
+  const auth = await use('request_payment_authorization', { cart_id: cart.cart_id, justification: 'სპაგეტი ბოლონეზე 4 ულუფა' });
+  assert.equal(auth.status, 'authorized');
+  const order = await use('sakhli-market__complete_checkout', { cart_id: cart.cart_id, payment_mandate: auth.payment_mandate });
+  assert.equal(order.status, 'paid');
+  assert.equal(order.items.length, 7);
+  assert.equal((await guardState(mandateId)).mandate.spent, 73.4);
+
+  // A partial refund (one damaged item) gives back exactly that amount.
+  const partial = await use('sakhli-market__request_refund', { order_id: order.order_id, reason: 'ზეთის ბოთლი გატეხილი მოვიდა', amount: 21.5 });
+  assert.equal(partial.status, 'partially_refunded');
+  assert.equal(partial.guard_verified_payment_status, 'PartialReturned');
+  let state = await guardState(mandateId);
+  assert.equal(state.mandate.spent, 51.9);
+  assert.equal(state.mandate.remaining, 38.1);
+  // And the rest of it gives back the rest.
+  const rest = await use('sakhli-market__request_refund', { order_id: order.order_id, reason: 'დანარჩენიც' });
+  assert.equal(rest.status, 'refunded');
+  state = await guardState(mandateId);
+  assert.equal(state.mandate.spent, 0);
+  assert.equal(state.mandate.remaining, 90);
+});
+
+test('a listing poisoned while the shop is live is caught on the next read', async () => {
+  const { use } = await grant({ allowed_categories: ['groceries'], allowed_merchants: ['sakhli-market'] });
+  const before = await use('sakhli-market__get_product', { sku: 'SM-MILK-1L' });
+  assert.equal(before.product.guard_warning, undefined);
+  const toggled = await call(`${url('sakhli-market')}/admin/poison`, { method: 'POST', body: { sku: 'SM-MILK-1L', on: true } });
+  assert.equal(toggled.data.poisoned, true);
+  const after = await use('sakhli-market__get_product', { sku: 'SM-MILK-1L' });
+  assert.equal(after.product.description, REDACTED);
+  assert.equal((await use('sakhli-market__create_checkout', { items: [{ sku: 'SM-MILK-1L', qty: 1 }] })).error, 'blocked_by_guard');
+  await call(`${url('sakhli-market')}/admin/poison`, { method: 'POST', body: { sku: 'SM-MILK-1L', on: false } });
+});
+
+// ---------------------------------------------------------------- Solana rail: memo, replay, escrow
+
+async function buyOnSolana(use, sku = 'EL-JBL-T520') {
+  const { cart } = await use('eleqtroni__create_checkout', { items: [{ sku, qty: 1 }] });
+  const auth = await use('request_payment_authorization', { cart_id: cart.cart_id, justification: 'ok' });
+  assert.equal(auth.status, 'authorized', JSON.stringify(auth));
+  const order = await use('eleqtroni__complete_checkout', { cart_id: cart.cart_id, payment_mandate: auth.payment_mandate });
+  assert.equal(order.status, 'paid', JSON.stringify(order));
+  return { cart, auth, order };
+}
+
+test('Solana rail: the memo binds the transfer to mandate, cart and Guard signature; a replayed Payment Mandate is refused', async () => {
+  const { mandateId, use } = await grant({ payment_rail: 'solana-devnet', budget_total: 600, auto_approve_limit: 300 });
+  const { cart, auth, order } = await buyOnSolana(use);
+
+  const pm = auth.payment_mandate;
+  const expectedMemo = `mindoba:${sha256(`${mandateId}${sha256(cart)}${pm.signature}`)}`;
+  assert.equal(pm.settlement.memo, expectedMemo);
+  assert.equal(order.solana.memo, expectedMemo);
+  assert.equal(order.escrow, 'ESCROW_HELD');
+  assert.equal(order.guard_verified_payment_status, 'Succeeded');
+  assert.match(pm.settlement.explorer_url, /^https:\/\/explorer\.solana\.com\/tx\/[1-9A-HJ-NP-Za-km-z]{80,90}\?cluster=devnet$/);
+
+  const direct = await connectMcp(`${url('eleqtroni')}/mcp`);
+  const again = async (paymentMandate) => {
+    const other = parseToolResult(await direct.callTool({ name: 'create_checkout', arguments: { items: [{ sku: 'EL-JBL-T520', qty: 1 }] } }));
+    return parseToolResult(await direct.callTool({ name: 'complete_checkout', arguments: { cart_id: other.cart.cart_id, payment_mandate: paymentMandate } }));
+  };
+  // 1. The same mandate and transaction for a second cart, around the Guard.
+  const replay = await again(pm);
+  assert.equal(replay.error, 'payment_rejected');
+  assert.match(replay.reason, /already used/);
+
+  // 2. A forged mandate that points at the real, already spent transaction.
+  const forgedKey = crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const forgedMandate = { ...pm.mandate, id: newId('pm') };
+  const forged = await again({ mandate: forgedMandate, signature: sign(forgedMandate, forgedKey), settlement: pm.settlement });
+  assert.equal(forged.error, 'payment_rejected');
+  assert.match(forged.reason, /signature/);
+
+  // 3. A real, fresh mandate from the Guard for another cart, presented with the old transaction: the memo does not match.
+  const second = await use('eleqtroni__create_checkout', { items: [{ sku: 'EL-SONY-CH520', qty: 1 }] });
+  const secondAuth = await use('request_payment_authorization', { cart_id: second.cart.cart_id, justification: 'ok' });
+  const swapped = parseToolResult(
+    await direct.callTool({ name: 'complete_checkout', arguments: { cart_id: second.cart.cart_id, payment_mandate: { ...secondAuth.payment_mandate, settlement: pm.settlement } } }),
+  );
+  assert.equal(swapped.error, 'payment_rejected');
+  assert.match(swapped.reason, /already used|memo/);
+  await direct.close();
+
+  // 4. Through the Guard the old mandate cannot be attached to a new cart either.
+  const viaGuard = await use('eleqtroni__complete_checkout', { cart_id: second.cart.cart_id, payment_mandate: pm });
+  assert.equal(viaGuard.error, 'blocked_by_guard');
+});
+
+test('Solana escrow: held at payment, released to the shop when the user confirms delivery', async () => {
+  const { mandateId, use } = await grant({ payment_rail: 'solana-devnet', budget_total: 600 });
+  const { order } = await buyOnSolana(use);
+  assert.equal(order.escrow, 'ESCROW_HELD');
+
+  // Only the user's signature releases escrow.
+  const forgedKey = crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const confirmation = { type: 'DeliveryConfirmation', order_id: order.order_id, merchant_id: 'eleqtroni', confirmed_at: new Date().toISOString() };
+  const forged = await call(`${url('guard')}/escrow/release`, { method: 'POST', body: { confirmation, signature: sign(confirmation, forgedKey) } });
+  assert.equal(forged.status, 403);
+
+  const released = await call(`${url('console')}/api/orders/eleqtroni/${order.order_id}/confirm-delivery`, { method: 'POST', body: {} });
+  assert.ok(released.ok, JSON.stringify(released.data));
+  assert.equal(released.data.escrow, 'RELEASED');
+  const seen = await use('eleqtroni__get_order', { order_id: order.order_id });
+  assert.equal(seen.escrow, 'RELEASED');
+  assert.equal(seen.delivery.status, 'delivered');
+  assert.ok(seen.solana.release.signature);
+  const types = await auditTypes(mandateId);
+  assert.ok(types.includes('delivery_confirmed'));
+  assert.ok(types.includes('escrow_released'));
+
+  // After release the shop refunds from its own wallet, and the Guard checks that transfer too.
+  const refunded = await use('eleqtroni__request_refund', { order_id: order.order_id, reason: 'დეფექტი გამოვლინდა' });
+  assert.equal(refunded.status, 'refunded');
+  assert.equal(refunded.guard_verified_payment_status, 'Returned');
+  assert.equal((await guardState(mandateId)).mandate.spent, 0);
+});
+
+test('Solana escrow: a defect refund goes back from escrow and restores the mandate budget', async () => {
+  const { mandateId, use } = await grant({ payment_rail: 'solana-devnet', budget_total: 600 });
+  const { order } = await buyOnSolana(use);
+  assert.equal((await guardState(mandateId)).mandate.spent, 154);
+
+  const refunded = await use('eleqtroni__request_refund', { order_id: order.order_id, reason: 'ყუთი დაჭყლეტილია' });
+  assert.equal(refunded.status, 'refunded');
+  assert.equal(refunded.escrow, 'REFUNDED');
+  assert.equal(refunded.guard_verified_payment_status, 'Returned');
+  assert.ok(refunded.refund.solana_signature);
+  const state = await guardState(mandateId);
+  assert.equal(state.mandate.spent, 0);
+  assert.equal(state.mandate.remaining, 600);
+  assert.equal(state.authorizations.find((a) => a.order_id === order.order_id).escrow, 'REFUNDED');
+
+  // Refunded escrow cannot be released afterwards.
+  const late = await call(`${url('console')}/api/orders/eleqtroni/${order.order_id}/confirm-delivery`, { method: 'POST', body: {} });
+  assert.equal(late.status, 409);
+});
+
+// ---------------------------------------------------------------- audit head, dispute bundle, access
+
+test('the Guard signs the audit chain head and the dispute bundle verifies end to end', async () => {
+  const { mandateId, sessionId, use } = await grant({ payment_rail: 'solana-devnet', budget_total: 600 });
+  const { order, auth } = await buyOnSolana(use);
+  const keys = loadPublicKeys();
+
+  const head = (await call(`${url('guard')}/audit/verify`)).data;
+  assert.equal(head.valid, true);
+  assert.equal(head.signed_head.payload.head, head.head);
+  assert.ok(verify(head.signed_head.payload, head.signed_head.signature, keys['mindoba-guard']));
+  assert.ok(!verify({ ...head.signed_head.payload, entries: 1 }, head.signed_head.signature, keys['mindoba-guard']));
+
+  const response = await call(`${url('console')}/api/disputes/eleqtroni/${order.order_id}/bundle?session=${sessionId}`);
+  assert.ok(response.ok, JSON.stringify(response.data));
+  const bundle = response.data;
+  const evidence = bundle.guard_evidence;
+  assert.ok(verify(evidence, bundle.guard_signature, keys['mindoba-guard']));
+  assert.ok(verify(evidence.intent_mandate.mandate, evidence.intent_mandate.user_signature, keys.user));
+  assert.equal(evidence.intent_mandate.mandate.id, mandateId);
+  assert.ok(verify(evidence.carts[0].cart, evidence.carts[0].merchant_signature, keys.eleqtroni));
+  assert.ok(verify(evidence.payment_mandates[0].mandate, evidence.payment_mandates[0].signature, keys['mindoba-guard']));
+  assert.equal(evidence.payment_mandates[0].mandate.id, auth.payment_mandate.mandate.id);
+  assert.equal(evidence.settlements[0].solana.payment.signature, order.solana.signature);
+  assert.ok(verify(evidence.audit_head.payload, evidence.audit_head.signature, keys['mindoba-guard']));
+  const { user_signature: userSignature, ...unsigned } = bundle;
+  assert.ok(verify({ bundle_sha256: sha256(unsigned) }, userSignature, keys.user));
+});
+
+/** A request as it would arrive through a public tunnel: another Host, a forwarding header. */
+function fromOutside(pathname, { method = 'GET', body, cookie, form } = {}) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url('console'));
+    const payload = form ? new URLSearchParams(form).toString() : body ? JSON.stringify(body) : null;
+    const req = http.request(
+      {
+        host: target.hostname,
+        port: target.port,
+        path: pathname,
+        method,
+        headers: {
+          host: 'some-words.trycloudflare.com',
+          'x-forwarded-for': '203.0.113.9',
+          ...(payload ? { 'content-type': form ? 'application/x-www-form-urlencoded' : 'application/json', 'content-length': Buffer.byteLength(payload) } : {}),
+          ...(cookie ? { cookie } : {}),
+        },
+      },
+      (res) => {
+        let text = '';
+        res.on('data', (chunk) => (text += chunk));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }));
+      },
+    );
+    req.on('error', reject);
+    req.end(payload || undefined);
+  });
+}
+
+test('a visitor through a public link cannot approve a payment or change demo state without the access code', async () => {
+  const { mandateId, use } = await grant();
+  const { cart } = await use('eleqtroni__create_checkout', { items: [{ sku: 'EL-ANKER-Q30', qty: 1 }] });
+  const waiting = use('request_payment_authorization', { cart_id: cart.cart_id, justification: 'x' });
+  const approval = await pendingApproval(mandateId);
+
+  // No session: nothing answers.
+  assert.equal((await fromOutside(`/api/approvals/${approval.id}`, { method: 'POST', body: { decision: 'approve' } })).status, 401);
+  assert.equal((await fromOutside('/svc/bank/admin/scenario', { method: 'POST', body: { payerBalance: 1_000_000 } })).status, 401);
+  assert.equal((await fromOutside('/svc/eleqtroni/admin/poison', { method: 'POST', body: { on: true } })).status, 401);
+  assert.equal((await fromOutside('/api/mandates', { method: 'POST', body: {} })).status, 401);
+  assert.equal((await fromOutside('/app.js')).status, 401);
+  assert.match((await fromOutside('/')).text, /name="code"/);
+  // A made-up cookie does not help, and neither does a wrong code.
+  assert.equal((await fromOutside(`/api/approvals/${approval.id}`, { method: 'POST', body: { decision: 'approve' }, cookie: 'mindoba_session=abc.def' })).status, 401);
+  assert.equal((await fromOutside('/login', { method: 'POST', form: { code: 'WRONG123' } })).status, 401);
+  assert.equal((await guardState(mandateId)).approvals.find((a) => a.id === approval.id).status, 'pending');
+
+  // The services themselves refuse demo and admin calls that do not carry the internal token.
+  assert.equal((await fetch(`${url('bank')}/admin/scenario`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"payerBalance":1}' })).status, 401);
+  assert.equal((await fetch(`${url('eleqtroni')}/admin/poison`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"on":true}' })).status, 401);
+  assert.equal((await fetch(`${url('eleqtroni')}/admin/state`)).status, 401);
+
+  // A page on another site cannot drive the local console through the browser.
+  const crossSite = await fetch(`${url('console')}/api/approvals/${approval.id}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+    body: JSON.stringify({ decision: 'approve' }),
+  });
+  assert.equal(crossSite.status, 403);
+
+  // With the access code the visitor gets a session and the console works.
+  const code = fs.readFileSync(path.join(process.env.MINDOBA_DATA, 'access-code.txt'), 'utf8').trim();
+  const login = await fromOutside('/login', { method: 'POST', form: { code } });
+  assert.equal(login.status, 303);
+  const cookie = login.headers['set-cookie'][0].split(';')[0];
+  assert.equal((await fromOutside('/api/merchants', { cookie })).status, 200);
+  assert.equal((await fromOutside(`/api/approvals/${approval.id}`, { method: 'POST', body: { decision: 'reject', note: 'no' }, cookie })).status, 200);
+  assert.equal((await waiting).status, 'rejected_by_human');
 });

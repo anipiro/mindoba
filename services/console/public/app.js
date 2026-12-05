@@ -30,7 +30,26 @@ const state = {
   shops: [],
   health: null,
   freshStamp: false,
+  presetId: null, // the ready scenario the current form was filled from
+  pendingPrompt: null, // sent to the agent as soon as the mandate is signed
+  sentImages: [], // photos sent in this visit, in order, for the conversation view
+  defect: null, // order id whose defect panel is open
+  defectImage: null, // { kind, src } chosen in that panel
+  poison: {}, // shop id -> title of the listing that is poisoned right now
+  perks: null, // the Guard's perks ledger: coupons, points, gift cards
+  minting: false,
+  perksError: '',
 };
+
+/** Mandate terms of the ready scenarios. Texts are in i18n.js. */
+const PRESETS = {
+  spaghetti: { budget_total: 90, auto_approve_limit: 90, max_quantity: 12, categories: ['groceries'], merchants: ['sakhli-market'] },
+  gaming: { budget_total: 800, auto_approve_limit: 600, max_quantity: 6, max_authorizations: 8, categories: ['peripherals', 'monitors', 'accessories'], merchants: ['eleqtroni', 'iafi-teqnika'] },
+  workstation: { budget_total: 500, auto_approve_limit: 300, max_quantity: 6, max_authorizations: 8, categories: ['peripherals', 'monitors', 'accessories'], merchants: ['eleqtroni', 'iafi-teqnika'] },
+  gift: { budget_total: 250, auto_approve_limit: 250, max_quantity: 1, categories: ['audio'], merchants: ['eleqtroni', 'iafi-teqnika'], gift: true },
+  giftcard: { budget_total: 120, auto_approve_limit: 120, max_quantity: 1, categories: ['gift_cards'], merchants: ['eleqtroni'] },
+};
+const SAMPLES = { box: '/samples/damaged-box.svg', food: '/samples/crushed-food.svg' };
 
 const shopName = (id) => {
   const shop = state.merchants.find((m) => m.id === id);
@@ -59,6 +78,7 @@ function renderChrome() {
   $('#tab-audit').textContent = L.tabAudit;
   $('#tab-money').textContent = L.tabMoney;
   $('#tab-lab').textContent = L.tabLab;
+  $('#tab-perks').textContent = L.tabPerks;
   $('#ledger').setAttribute('aria-label', L.ledgerLabel);
   $('#lang-switch').setAttribute('aria-label', L.langLabel);
   document.querySelectorAll('#lang-switch button').forEach((button) => button.setAttribute('aria-pressed', button.dataset.lang === lang));
@@ -93,6 +113,7 @@ function setLanguage(next) {
   renderApproval();
   renderAudit();
   renderMoney();
+  renderPerks();
   renderLab();
   renderTalk();
 }
@@ -125,6 +146,22 @@ function formSnapshot() {
     categories: data.getAll('category'),
     merchants: data.getAll('merchant'),
     payment_rail: data.get('payment_rail'),
+    gift: data.get('gift_on')
+      ? {
+          recipientName: data.get('gift_name') || '',
+          recipientPhone: data.get('gift_phone') || '',
+          recipientAddress: data.get('gift_address') || '',
+          giftMessage: data.get('gift_message') || '',
+          hidePriceOnReceipt: Boolean(data.get('gift_hide')),
+        }
+      : null,
+    giftDraft: {
+      recipientName: data.get('gift_name') || '',
+      recipientPhone: data.get('gift_phone') || '',
+      recipientAddress: data.get('gift_address') || '',
+      giftMessage: data.get('gift_message') || '',
+      hidePriceOnReceipt: Boolean(data.get('gift_hide')),
+    },
   };
 }
 
@@ -141,13 +178,23 @@ function renderMandateForm(error = '', typed = null) {
     categories: typed?.categories ?? ['audio'],
     merchants: typed?.merchants ?? state.merchants.map((m) => m.id),
     payment_rail: typed?.payment_rail ?? 'tbc-card',
+    gift: typed?.gift || null,
   };
+  const draft = v.gift || typed?.giftDraft || {};
+  const giftField = (name, label, value, type = 'text', extra = '') =>
+    `<label class="gift-field"><span>${label}</span><input type="${type}" name="${name}" value="${esc(value || '')}" ${extra}></label>`;
   const rail = (id, title, hint) => `<label class="rail"><input type="radio" name="payment_rail" value="${id}" ${v.payment_rail === id ? 'checked' : ''}>
       <span class="rail-title">${title}</span><span class="rail-hint">${hint}</span></label>`;
 
   $('#mandate').innerHTML = `
     <h2 id="mandate-heading">${L.mandate}</h2>
     <p class="doc-id">${L.mandateHint}</p>
+    <div class="presets" role="group" aria-label="${L.presetsTitle}">
+      <p class="presets-title"><b>${L.presetsTitle}.</b> ${L.presetsHint}</p>
+      ${Object.entries(L.presets)
+        .map(([id, p]) => `<button type="button" class="preset" data-preset="${id}"><span class="preset-label">${esc(p.label)}</span><span class="preset-tag">${esc(p.tag)}</span></button>`)
+        .join('')}
+    </div>
     <form id="mandate-form" class="doc-text">
       <p>${fill(L.formIntent, { intent: `<input type="text" name="intent" value="${esc(v.intent)}" required aria-label="${L.aria.intent}">` })}</p>
       <p>${fill(L.formBudget, {
@@ -167,6 +214,17 @@ function renderMandateForm(error = '', typed = null) {
         .join('')}</div>
       <p>${L.formRail}</p>
       <div class="rails">${rail('tbc-card', L.railCard, L.railCardHint)}${rail('solana-devnet', L.railSolana, L.railSolanaHint)}</div>
+      <details class="gift" ${v.gift ? 'open' : ''}>
+        <summary><label class="gift-toggle"><input type="checkbox" name="gift_on" ${v.gift ? 'checked' : ''}>${L.giftToggle}</label></summary>
+        <p class="gift-hint">${L.giftHint}</p>
+        <div class="gift-grid">
+          ${giftField('gift_name', L.giftName, draft.recipientName, 'text', 'autocomplete="off"')}
+          ${giftField('gift_phone', L.giftPhone, draft.recipientPhone, 'text', 'inputmode="tel" autocomplete="off"')}
+          ${giftField('gift_address', L.giftAddress, draft.recipientAddress, 'text', 'autocomplete="off"')}
+          ${giftField('gift_message', L.giftMessage, draft.giftMessage, 'text', 'maxlength="300"')}
+        </div>
+        <label class="gift-hide"><input type="checkbox" name="gift_hide" ${draft.hidePriceOnReceipt ? 'checked' : ''}>${L.giftHidePrice}</label>
+      </details>
       <p>${fill(L.formRest, {
         qty: `<input type="number" class="narrow" name="max_quantity" value="${esc(v.max_quantity)}" min="1" max="20" aria-label="${L.aria.qty}">`,
         date: `<input type="date" name="deliver_by" value="${esc(v.deliver_by)}" aria-label="${L.aria.date}">`,
@@ -176,6 +234,43 @@ function renderMandateForm(error = '', typed = null) {
       ${error ? `<p class="doc-error">${esc(error)}</p>` : ''}
     </form>`;
   $('#mandate-form').addEventListener('submit', signMandate);
+  // The gift section opens with its switch, and the switch follows the section.
+  const giftBox = $('#mandate-form .gift');
+  const giftOn = giftBox.querySelector('[name=gift_on]');
+  giftOn.addEventListener('change', () => (giftBox.open = giftOn.checked));
+  giftBox.querySelector('summary').addEventListener('click', (event) => {
+    if (event.target.closest('label')) return;
+    event.preventDefault();
+    giftOn.checked = !giftOn.checked;
+    giftBox.open = giftOn.checked;
+  });
+  $('#mandate-form').addEventListener('input', () => {
+    // Edited by hand: it is the user's own mandate now, nothing is sent on their behalf.
+    state.presetId = null;
+    state.pendingPrompt = null;
+  });
+  document.querySelectorAll('#mandate .preset').forEach((button) => button.addEventListener('click', () => applyPreset(button.dataset.preset)));
+}
+
+/** One click: fill the form from a ready scenario, sign it, and hand the agent the matching request. */
+function applyPreset(id) {
+  const preset = PRESETS[id];
+  const online = new Set(state.merchants.filter((m) => m.online).map((m) => m.id));
+  const typed = {
+    ...formSnapshot(),
+    intent: L.presets[id].intent,
+    budget_total: preset.budget_total,
+    auto_approve_limit: preset.auto_approve_limit,
+    max_quantity: preset.max_quantity,
+    deliver_by: '',
+    categories: preset.categories,
+    merchants: preset.merchants.filter((m) => online.has(m)),
+    gift: preset.gift ? { ...L.presets[id].gift } : null,
+  };
+  renderMandateForm('', typed);
+  state.presetId = id;
+  state.pendingPrompt = L.presets[id].prompt;
+  $('#mandate-form').requestSubmit();
 }
 
 function renderMandate() {
@@ -199,6 +294,11 @@ function renderMandate() {
       <p>${fill(L.docCategories, { v: strong(m.allowed_categories.map((c) => L.categories[c] || c).join(', ')) })}</p>
       <p>${fill(L.docShops, { v: strong(m.allowed_merchants.map((id) => esc(shopName(id))).join(', ')) })}</p>
       <p>${fill(L.docRail, { v: strong(railText) })}</p>
+      ${
+        m.gift
+          ? `<p class="doc-gift"><span class="gift-lock">${L.docGiftLocked}</span> ${L.docGift(strong(esc(m.gift.recipientName)), `${esc(m.gift.recipientAddress)}, ${esc(m.gift.recipientPhone)}`)}${m.gift.giftMessage ? ` „${esc(m.gift.giftMessage)}“` : ''}${m.gift.hidePriceOnReceipt ? ` ${L.docGiftHidden}` : ''}</p>`
+          : ''
+      }
       <p>${fill(L.docRest, {
         qty: strong(m.max_quantity),
         delivery: m.deliver_by ? fill(L.docDelivery, { date: strong(esc(m.deliver_by)) }) : '',
@@ -209,6 +309,11 @@ function renderMandate() {
       <div><dt>${L.signedBy}</dt><dd>${esc(m.user_id)}, ${new Date(m.created_at).toLocaleString(L.locale, { dateStyle: 'medium', timeStyle: 'short' })}</dd></div>
       <div><dt>${L.entrusted}</dt><dd>${esc(m.agent_id)}</dd></div>
       <div><dt>${L.enforcedBy}</dt><dd>${L.enforcedValue}</dd></div>
+      ${
+        m.anchor
+          ? `<div><dt>${L.anchoredOn}</dt><dd>${m.anchor.allowance ? L.anchorCap(esc(m.anchor.allowance)) + ' ' : ''}<a class="chain-link chain-short" href="${esc(m.anchor.explorer_url)}" target="_blank" rel="noopener">${esc(m.anchor.signature.slice(0, 10))}…${esc(m.anchor.signature.slice(-6))} ${L.onExplorer}</a></dd></div>`
+          : ''
+      }
     </dl>
     <div class="budget">
       <div class="budget-top"><span class="budget-left">${gel(m.remaining ?? m.budget_total)}</span><span class="budget-of">${L.remaining} ${L.ofBudget(gel(m.budget_total))}</span></div>
@@ -245,8 +350,11 @@ async function signMandate(event) {
     allowed_categories: typed.categories,
     allowed_merchants: typed.merchants,
     payment_rail: typed.payment_rail,
+    max_authorizations: PRESETS[state.presetId]?.max_authorizations,
+    ...(typed.gift ? { gift: typed.gift } : {}),
   };
   if (body.allowed_categories.length === 0 || body.allowed_merchants.length === 0) return renderMandateForm(L.pickOne, typed);
+  if (typed.gift && !(typed.gift.recipientName.trim() && typed.gift.recipientPhone.trim() && typed.gift.recipientAddress.trim())) return renderMandateForm(L.giftMissing, typed);
   if (body.auto_approve_limit > body.budget_total) return renderMandateForm(L.limitOverBudget, typed);
   const button = event.target.querySelector('button[type=submit]');
   button.disabled = true;
@@ -262,7 +370,13 @@ async function signMandate(event) {
     listen();
     renderTalk();
     refresh();
+    if (state.pendingPrompt) {
+      const prompt = state.pendingPrompt;
+      state.pendingPrompt = null;
+      sendMessage(prompt);
+    }
   } catch (error) {
+    state.pendingPrompt = null;
     renderMandateForm(L.signFailed(error.message), typed);
   }
 }
@@ -296,7 +410,10 @@ function describeStep(call, result) {
     const quarantined = (data.products || []).filter((p) => p.guard_warning).length;
     return { who, action, outcome: L.products(data.count, quarantined), tone: quarantined ? 'blocked' : '' };
   }
-  if (bare === 'create_checkout' && data.cart) return { who, action, outcome: L.cartTotal(gel(data.cart.total)), tone: '' };
+  if (bare === 'create_checkout' && data.cart) {
+    const net = data.cart.netPayableGel ?? data.cart.total;
+    return { who, action, outcome: net !== data.cart.total ? L.cartNet(gel(data.cart.total), gel(net)) : L.cartTotal(gel(data.cart.total)), tone: '' };
+  }
   if (bare === 'request_payment_authorization') {
     const by = data.approved_by === 'human' ? L.byHuman : data.approved_by === 'policy' ? L.byPolicy : '';
     const onChain = data.status === 'authorized' && data.rail === 'solana-devnet' ? L.paidOnSolana : '';
@@ -324,7 +441,10 @@ function formatReply(text) {
     esc(line)
       .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
       // [text](https://…) links, for example the Explorer link of a Devnet transaction
-      .replace(/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g, '<a class="chain-link" href="$2" target="_blank" rel="noopener">$1</a>');
+      .replace(/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g, '<a class="chain-link" href="$2" target="_blank" rel="noopener">$1</a>')
+      // a bare address is linked in full, so the proof stays readable and clickable
+      .replace(/(^|[\s(])(https:\/\/[^\s<)]+[^\s<).,;:])/g, '$1<a class="chain-link" href="$2" target="_blank" rel="noopener">$2</a>')
+      .replace(/`([^`]+)`/g, '<code>$1</code>');
   return text
     .trim()
     .split(/\n{2,}/)
@@ -346,6 +466,16 @@ function formatReply(text) {
     .join('');
 }
 
+/** Requests worth trying: before signing the general ones, afterwards those the mandate can actually carry. */
+function startersFor() {
+  const allowed = state.mandate?.allowed_categories;
+  if (!allowed) return L.starters;
+  const fitting = Object.entries(PRESETS)
+    .filter(([, preset]) => preset.categories.every((category) => allowed.includes(category)))
+    .map(([id]) => L.presets[id].prompt);
+  return [...fitting, ...(allowed.includes('audio') ? L.starters.slice(0, 2) : []), L.starters[2]].slice(0, 4);
+}
+
 function renderTalk() {
   renderStatus();
   const talk = $('#talk');
@@ -356,7 +486,7 @@ function renderTalk() {
       <p>${ready ? L.emptyReadyText : L.emptyLockedText}</p>
       <ol class="how">${L.how.map(([title, text]) => `<li><b>${title}</b> ${text}</li>`).join('')}</ol>
       <p class="starters-title">${ready ? L.startersReady : L.startersLocked}</p>
-      <div class="starters">${L.starters.map((s) => `<button type="button" ${ready ? '' : 'disabled'}>${esc(s)}</button>`).join('')}</div>
+      <div class="starters">${startersFor().map((s) => `<button type="button" ${ready ? '' : 'disabled'}>${esc(s)}</button>`).join('')}</div>
     </div>`;
     talk.querySelectorAll('.starters button').forEach((button) => button.addEventListener('click', () => sendMessage(button.textContent)));
     return;
@@ -366,10 +496,14 @@ function renderTalk() {
   const open = new Set([...talk.querySelectorAll('details[open]')].map((d) => d.dataset.id));
   const atBottom = talk.scrollHeight - talk.scrollTop - talk.clientHeight < 60;
 
+  let photo = 0;
   talk.innerHTML =
     state.events
       .map((event) => {
-        if (event.type === 'user_text') return `<div class="msg msg-user">${esc(event.text)}</div>`;
+        if (event.type === 'user_text') {
+          const src = event.attachment ? state.sentImages[photo++] : null;
+          return `<div class="msg msg-user">${src ? `<img class="msg-photo" src="${src}" alt="${L.photoAlt}">` : ''}${esc(event.text)}</div>`;
+        }
         if (event.type === 'assistant_text') return `<div class="msg msg-agent">${formatReply(event.text)}</div>`;
         if (event.type === 'thinking') return `<div class="thinking">${esc(event.text.length > 320 ? `${event.text.slice(0, 320)}…` : event.text)}</div>`;
         if (event.type === 'error') return `<div class="msg msg-error">${esc(event.message)}</div>`;
@@ -387,15 +521,15 @@ function renderTalk() {
   if (atBottom) talk.scrollTop = talk.scrollHeight;
 }
 
-async function sendMessage(text) {
+async function sendMessage(text, extra = {}) {
   const value = text.trim();
-  if (!value || !state.sessionId || state.busy) return;
+  if (!value || !state.sessionId || state.busy) return false;
   state.busy = true;
   $('#send').disabled = true;
   $('#message').value = '';
   renderStatus();
   try {
-    await api(`/svc/agent/sessions/${state.sessionId}/messages`, { text: value });
+    await api(`/svc/agent/sessions/${state.sessionId}/messages`, { text: value, ...extra });
   } catch (error) {
     state.busy = false;
     $('#send').disabled = false;
@@ -424,12 +558,14 @@ function renderApproval() {
       ${cart.items.map((i) => `<tr><td>${i.qty} × ${esc(i.title)}</td><td>${gel(i.line_total)}</td></tr>`).join('')}
       <tr><td>${esc(L.slipDelivery(shopName(cart.merchant_id), cart.deliver_by))}</td><td>${gel(cart.delivery_fee)}</td></tr>
       <tr class="total"><td>${L.total}</td><td>${gel(cart.total)}</td></tr>
+      ${discountRows(cart)}
     </table>
+    ${cart.recipient ? `<p class="slip-recipient">${esc(L.recipientLine(`${cart.recipient.recipientName}, ${cart.recipient.recipientAddress}`))}</p>` : ''}
     <blockquote>${L.slipReason} ${esc(pending.justification)}</blockquote>
     <label class="visually-hidden" for="slip-note">${L.slipNote}</label>
     <input id="slip-note" type="text" placeholder="${L.slipNote}" value="${esc(note)}">
     <div class="slip-actions">
-      <button class="btn btn-go" data-decision="approve">${L.approve(gel(cart.total))}</button>
+      <button class="btn btn-go" data-decision="approve">${L.approve(gel(chargeOf(cart)))}</button>
       <button class="btn btn-stop" data-decision="reject">${L.reject}</button>
     </div>
   </div>`;
@@ -446,9 +582,22 @@ function renderApproval() {
   );
 }
 
+/** Discount lines of a signed cart, and what is left to pay, as table rows. */
+const chargeOf = (cart) => Math.round(((cart.netPayableGel ?? cart.total) + (cart.giftCardAppliedGel || 0)) * 100) / 100;
+function discountRows(cart) {
+  const rows = [];
+  if (cart.coupon) rows.push([L.discountCoupon, -cart.coupon.discountGel]);
+  if (cart.pointsRedeemed) rows.push([L.discountPoints(cart.pointsRedeemed), -cart.pointsDiscountGel]);
+  if (cart.giftCardAppliedGel) rows.push([L.discountGift, -cart.giftCardAppliedGel]);
+  if (rows.length === 0) return '';
+  return `${rows.map(([label, v]) => `<tr class="discount"><td>${esc(label)}</td><td>−${gel(-v)}</td></tr>`).join('')}<tr class="total"><td>${L.netPayable}</td><td>${gel(cart.netPayableGel)}</td></tr>`;
+}
+
 // ---------- Journal ----------
+/** A transaction as a short badge plus the full Explorer address, both clickable. */
 const chainLink = (signature, href) =>
-  `<a class="chain-link" href="${esc(href)}" target="_blank" rel="noopener">${esc(String(signature).slice(0, 10))}…${esc(String(signature).slice(-6))} ${L.onExplorer}</a>`;
+  `<a class="chain-link chain-short" href="${esc(href)}" target="_blank" rel="noopener">${esc(String(signature).slice(0, 10))}…${esc(String(signature).slice(-6))} ${L.onExplorer}</a>` +
+  `<a class="chain-url" href="${esc(href)}" target="_blank" rel="noopener">${esc(href)}</a>`;
 
 /** [tone, title, detail (already safe HTML)] for one journal entry. */
 function describeAudit(entry) {
@@ -460,6 +609,16 @@ function describeAudit(entry) {
       return ['user', A.mandate_signed];
     case 'mandate_revoked':
       return ['stop', A.mandate_revoked];
+    case 'mandate_anchored':
+      return ['user', d.allowance ? A.mandate_anchored(d.allowance) : A.mandate_anchored_plain, chainLink(d.signature, d.explorer_url)];
+    case 'allowance_raised':
+      return ['user', A.allowance_raised(d.allowance), chainLink(d.signature, d.explorer_url)];
+    case 'allowance_revoked':
+      return ['user', A.allowance_revoked, chainLink(d.signature, d.explorer_url)];
+    case 'chain_refused_overspend':
+      return ['stop', A.chain_refused_overspend(d.attempted, d.allowance), d.explorer_url ? chainLink(d.signature, d.explorer_url) : text(d.error)];
+    case 'chain_allowed_overspend':
+      return ['stop', A.chain_allowed_overspend, text(d.attempted)];
     case 'tool_call':
       return ['', A.tool_call(L.tools[d.tool] || d.tool), text(shopName(d.merchant_id))];
     case 'tool_call_blocked':
@@ -485,17 +644,53 @@ function describeAudit(entry) {
         ? ['go', A.verifiedSolana(gel(d.amount)), chainLink(d.pay_id, d.explorer_url)]
         : ['go', A.verifiedBank(d.bank_status, gel(d.amount)), text(`${d.pay_id}${d.result_code ? `, ${d.result_code}` : ''}`)];
     case 'solana_payment_sent':
-      return ['go', A.solana_payment_sent(gel(d.amount)), `${(d.lamports / 1e9).toFixed(4)} SOL, ${chainLink(d.signature, d.explorer_url)}`];
+      return ['go', A.solana_payment_sent(gel(d.amount)), `${esc(d.units)}, ${chainLink(d.signature, d.explorer_url)}`];
+    case 'escrow_released':
+      return ['go', A.escrow_released(gel(d.amount)), chainLink(d.signature, d.explorer_url)];
+    case 'delivery_confirmed':
+      return ['user', A.delivery_confirmed, text(d.order_id)];
     case 'solana_payment_failed':
       return ['stop', A.solana_payment_failed, text(lang === 'en' ? d.reason_en || d.reason : d.reason)];
     case 'refund_verified':
-      return ['go', A.refund_verified(gel(d.amount)), d.explorer_url ? chainLink(d.signature, d.explorer_url) : text(d.order_id)];
+      return [
+        'go',
+        A.refund_verified(gel(d.amount)) + (d.partial ? ` (${A.refundPartial})` : d.escrow === 'REFUNDED' ? ` (${A.refundFromEscrow})` : ''),
+        d.explorer_url ? chainLink(d.signature, d.explorer_url) : text(d.order_id),
+      ];
     case 'status_mismatch':
       return ['stop', A.status_mismatch, text(A.mismatchDetail(d.merchant_says, d.bank_says))];
     case 'cart_signature_invalid':
       return ['stop', A.cart_signature_invalid];
     case 'merchant_unreachable':
       return ['stop', A.merchant_unreachable, text(shopName(d.merchant_id))];
+    case 'perks_redeemed':
+      return ['go', A.perks_redeemed, text([d.coupon, d.points ? L.discountPoints(d.points) : '', d.gift_card_applied ? `${L.discountGift} ${gel(d.gift_card_applied)}` : ''].filter(Boolean).join(', '))];
+    case 'coupon_burned':
+      return ['go', A.coupon_burned, chainLink(d.signature, d.explorer_url)];
+    case 'coupon_minted':
+      return ['user', A.coupon_minted, chainLink(d.signature, d.explorer_url)];
+    case 'coupon_activated':
+      return ['user', A.coupon_activated, d.explorer_url ? chainLink(d.signature, d.explorer_url) : text(d.coupon)];
+    case 'coupon_burn_failed':
+      return ['stop', A.coupon_burn_failed, text(d.reason)];
+    case 'points_accrued':
+      return ['go', A.points_accrued(d.points), text(d.order_id)];
+    case 'points_clawed_back':
+      return ['hold', A.points_clawed_back(d.points), text(d.order_id)];
+    case 'points_returned':
+      return ['go', A.points_returned(d.points), text(d.order_id)];
+    case 'points_exchanged':
+      return ['user', A.points_exchanged(d.points), text(d.coupon)];
+    case 'gift_card_issued':
+      return ['go', A.gift_card_issued(gel(d.amount)), text([d.code, d.recipient].filter(Boolean).join(', '))];
+    case 'gift_card_credited':
+      return ['go', A.gift_card_credited(gel(d.amount)), text(d.gift_card)];
+    case 'gift_card_payment':
+      return ['go', A.gift_card_payment(gel(d.amount)), d.explorer_url ? chainLink(d.burn_signature, d.explorer_url) : text(d.gift_card)];
+    case 'perks_released':
+      return ['hold', A.perks_released, text(d.reason)];
+    case 'perks_voucher_dropped':
+      return ['stop', A.perks_voucher_dropped, text(shopName(d.merchant_id))];
     default:
       return ['', entry.type];
   }
@@ -505,7 +700,8 @@ function renderAudit() {
   const chain = state.guard?.audit_chain;
   const entries = [...state.audit].reverse();
   $('#panel-audit').innerHTML = `
-    ${chain ? `<p class="chain ${chain.valid ? '' : 'broken'}">${chain.valid ? L.chainOk(chain.entries) : L.chainBroken(chain.broken_at)}</p>` : ''}
+    ${chain ? `<p class="chain ${chain.valid ? '' : 'broken'}">${chain.valid ? L.chainOk(chain.entries) : L.chainBroken(chain.broken_at)}</p>
+      <p class="chain-signed">${L.chainSigned} <a class="chain-link" href="/svc/guard/audit/verify" target="_blank" rel="noopener">${L.chainVerify}</a></p>` : ''}
     ${
       entries.length === 0
         ? `<div class="ledger-empty">
@@ -529,19 +725,41 @@ function renderAudit() {
 function solanaBlock() {
   const sol = state.guard?.solana;
   if (!sol) return '';
-  const sent = state.audit.filter((e) => e.type === 'solana_payment_sent' || (e.type === 'refund_verified' && e.data.explorer_url));
+  const delegated = sol.custody === 'user-wallet-spl-delegate';
+  const kinds = {
+    mandate_anchored: L.solanaAnchored,
+    solana_payment_sent: L.solanaSent,
+    escrow_released: L.solanaReleased,
+    refund_verified: L.solanaRefunded,
+    allowance_raised: L.solanaRaised,
+    allowance_revoked: L.solanaRevoked,
+    chain_refused_overspend: L.solanaRefusedOnChain,
+  };
+  const sent = state.audit.filter((e) => kinds[e.type] && e.data.explorer_url);
+  const amountOf = (e) => (e.data.amount != null ? gel(e.data.amount) : esc(e.data.attempted || e.data.allowance || ''));
+  const wallet = (label, address, href) => `<li><div class="row-head"><span>${label}</span></div><div class="row-sub"><a class="chain-url" href="${esc(href)}" target="_blank" rel="noopener">${esc(href)}</a></div></li>`;
+  const delegateHref = sol.delegate ? sol.explorer_url.replace(sol.payer, sol.delegate) : null;
   return `<div class="panel-block">
       <h3>${L.solanaTitle}</h3>
-      <div class="stat"><span class="stat-value">${sol.balance_sol === null ? '…' : `${sol.balance_sol.toFixed(4)} SOL`}</span><span class="stat-label">${L.solanaBalance}</span></div>
-      <p class="hint">${L.solanaRate((sol.lamports_per_gel / 1e9).toFixed(4))} ${sol.error ? esc(L.solanaDown(sol.error)) : ''}
-        <a class="chain-link" href="${esc(sol.explorer_url)}" target="_blank" rel="noopener">${esc(sol.payer.slice(0, 8))}…${esc(sol.payer.slice(-6))} ${L.onExplorer}</a></p>
+      <p class="custody"><b>${delegated ? L.custodyDelegated : L.custody}</b> ${delegated ? L.custodyDelegatedHint : L.custodyHint}</p>
+      <div class="stat"><span class="stat-value">${sol.balance === null ? '…' : esc(sol.balance)}</span><span class="stat-label">${delegated ? L.userBalance : L.solanaBalance}</span></div>
+      ${delegated ? `<div class="stat"><span class="stat-value">${sol.allowance === null ? '…' : esc(sol.allowance)}</span><span class="stat-label">${L.allowanceLeft}</span></div>` : ''}
+      <p class="hint">${L.solanaRateLabel} ${esc(sol.rate)}. ${sol.error ? esc(L.solanaDown(sol.error)) : ''}</p>
+      ${
+        delegated
+          ? `<div class="cap-test"><button class="btn btn-quiet btn-small" id="cap-test" ${sol.allowance_units ? '' : 'disabled'}>${L.capTest}</button><p class="hint">${L.capTestHint}</p></div>`
+          : ''
+      }
+      <ul class="rows wallets">${wallet(delegated ? L.userWallet : L.payerWallet, sol.payer, sol.explorer_url)}${
+        delegated ? wallet(L.delegateKey, sol.delegate, delegateHref) + wallet(L.mintLabel, sol.mint, sol.mint_explorer_url) : ''
+      }${wallet(L.escrowWallet, sol.escrow, sol.escrow_explorer_url)}</ul>
       ${
         sent.length
           ? `<ul class="rows">${[...sent]
               .reverse()
               .map(
-                (e) => `<li><div class="row-head"><span>${gel(e.data.amount)}</span><span class="status status-good">${e.type === 'refund_verified' ? L.solanaRefunded : L.solanaSent}</span></div>
-                  <div class="row-sub">${chainLink(e.data.signature, e.data.explorer_url)}, ${time(e.ts)}</div></li>`,
+                (e) => `<li><div class="row-head"><span>${amountOf(e)}</span><span class="status status-good">${kinds[e.type]}</span></div>
+                  <div class="row-sub">${time(e.ts)}, ${chainLink(e.data.signature, e.data.explorer_url)}</div></li>`,
               )
               .join('')}</ul>`
           : `<p class="ledger-empty">${L.solanaNone}</p>`
@@ -549,20 +767,107 @@ function solanaBlock() {
     </div>`;
 }
 
-/** What the user can do with a paid order: report the courier's result, then ask the agent for a refund. */
-function orderActions(o) {
-  const mandateId = state.mandate?.id || '';
-  const file = `<a class="btn btn-quiet btn-small" href="/api/disputes/${o.merchant_id}/${o.order_id}?mandate=${mandateId}&lang=${lang}" target="_blank" rel="noopener">${L.disputeFile}</a>`;
-  if (o.status !== 'paid') return ['refunded', 'payment_failed'].includes(o.status) ? `<div class="row-actions">${file}</div>` : '';
-  const delivery = o.delivery?.status;
-  if (delivery === 'damaged') {
-    return `<div class="row-actions"><button class="btn btn-small btn-ask" data-ask-refund="${esc(o.items[0]?.title || o.order_id)}" ${state.busy ? 'disabled' : ''}>${L.askRefund}</button>${file}</div>`;
-  }
-  if (delivery === 'delivered') return '';
-  return `<div class="row-actions">
-      <button class="btn btn-quiet btn-small" data-order="${o.order_id}" data-shop="${o.merchant_id}" data-delivery="delivered">${L.markDelivered}</button>
-      <button class="btn btn-quiet btn-small" data-order="${o.order_id}" data-shop="${o.merchant_id}" data-delivery="damaged">${L.markDamaged}</button>
+/** Escrow state of a Solana order with a link to each transaction behind it. */
+function escrowLine(o) {
+  if (!o.solana) return '';
+  const links = [
+    [L.escrowTx.payment, o.solana.signature, o.solana.explorer_url],
+    o.solana.release ? [L.escrowTx.release, o.solana.release.signature, o.solana.release.explorer_url] : null,
+    o.refund?.explorer_url ? [L.escrowTx.refund, o.refund.solana_signature, o.refund.explorer_url] : null,
+  ].filter(Boolean);
+  return `<div class="escrow escrow-${esc(String(o.escrow || '').toLowerCase())}">
+      ${o.escrow ? `<span class="escrow-state">${L.escrow[o.escrow] || esc(o.escrow)}</span>` : ''}
+      ${links.map(([label, signature, href]) => `<div class="escrow-tx"><span>${label}</span> ${chainLink(signature, href)}</div>`).join('')}
     </div>`;
+}
+
+/** What the user can do with an order: confirm it arrived, report a defect with a photo, take the evidence. */
+function orderActions(o) {
+  const session = state.sessionId ? `session=${state.sessionId}` : '';
+  const base = `/api/disputes/${o.merchant_id}/${o.order_id}`;
+  const papers = `<a class="btn btn-quiet btn-small" href="${base}?lang=${lang}&${session}" target="_blank" rel="noopener">${L.disputeFile}</a>
+      <a class="btn btn-quiet btn-small" href="${base}/bundle?${session}" download>${L.bundleDownload}</a>`;
+  if (o.status !== 'paid') return `<div class="row-actions">${papers}</div>`;
+  const canConfirm = o.delivery?.status !== 'delivered' && o.escrow !== 'RELEASED';
+  return `<div class="row-actions">
+      ${canConfirm ? `<button class="btn btn-small btn-go" data-confirm="${o.order_id}" data-shop="${o.merchant_id}">${L.confirmDelivery}</button>` : ''}
+      <button class="btn btn-small btn-ask" data-defect="${o.order_id}" aria-expanded="${state.defect === o.order_id}">${L.reportDefect}</button>
+      ${papers}
+    </div>${state.defect === o.order_id ? defectPanel(o) : ''}`;
+}
+
+function defectPanel(o) {
+  const chosen = state.defectImage;
+  return `<div class="defect" data-order="${o.order_id}">
+      <h4>${L.defectTitle}</h4>
+      <p class="hint">${L.defectHint}</p>
+      <div class="defect-shots">
+        ${Object.entries(SAMPLES)
+          .map(([kind, src]) => `<button type="button" class="shot" data-sample-shot="${kind}" aria-pressed="${chosen?.kind === kind}"><img src="${src}" alt=""><span>${L.samples[kind]}</span></button>`)
+          .join('')}
+        <button type="button" class="shot shot-upload" data-upload aria-pressed="${chosen?.kind === 'upload'}">${chosen?.kind === 'upload' ? `<img src="${chosen.src}" alt=""><span>${L.yourPhoto}</span>` : `<i aria-hidden="true">+</i><span>${L.uploadPhoto}</span>`}</button>
+      </div>
+      <p class="hint">${L.sampleNote}</p>
+      <div class="row-actions">
+        <button class="btn btn-small btn-ask" data-defect-send ${chosen && !state.busy ? '' : 'disabled'}>${L.defectSend}</button>
+        <button class="btn btn-quiet btn-small" data-defect-close>${L.defectClose}</button>
+      </div>
+    </div>`;
+}
+
+/** Draws any image onto a canvas and returns it as a data URL the agent can read. */
+function rasterize(src, type, limit) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => {
+      const scale = Math.min(1, limit / Math.max(image.naturalWidth || 800, image.naturalHeight || 600));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round((image.naturalWidth || 800) * scale);
+      canvas.height = Math.round((image.naturalHeight || 600) * scale);
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL(type, 0.86));
+    };
+    image.onerror = () => reject(new Error(L.photoFailed));
+    image.src = src;
+  });
+}
+
+// One file input for the whole page: the order list is redrawn while the file dialog is open.
+const photoInput = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true });
+document.body.append(photoInput);
+photoInput.addEventListener('change', async () => {
+  const file = photoInput.files[0];
+  photoInput.value = '';
+  if (!file) return;
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    state.defectImage = { kind: 'upload', src: await rasterize(objectUrl, 'image/jpeg', 1280) };
+  } catch (error) {
+    state.events.push({ type: 'error', message: error.message });
+    renderTalk();
+  }
+  URL.revokeObjectURL(objectUrl);
+  renderMoney();
+});
+
+async function sendDefect(order) {
+  const picture = state.defectImage;
+  if (!picture || state.busy) return;
+  const [, mediaType, data] = /^data:(image\/[a-z]+);base64,(.+)$/.exec(picture.src) || [];
+  if (!data) return;
+  await api(`/svc/${order.merchant_id}/admin/orders/${order.order_id}/delivery`, { status: 'damaged', note: L.defectNote }).catch(() => {});
+  state.sentImages.push(picture.src);
+  state.defect = null;
+  state.defectImage = null;
+  sendMessage(L.defectRequest(order.order_id, order.items.map((i) => i.title).join(', '), shopName(order.merchant_id)), {
+    image: { media_type: mediaType, data },
+    inspect_order: order.order_id,
+  });
+  $('.column-talk').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  refresh();
 }
 
 // ---------- Firewall lab: paste any listing text and see what the Guard does with it ----------
@@ -571,6 +876,19 @@ function renderLab() {
   const panel = $('#panel-lab');
   const typed = $('#lab-text')?.value ?? '';
   panel.innerHTML = `
+    <div class="panel-block">
+      <h3>${L.poisonTitle}</h3>
+      <p class="hint">${L.poisonHint}</p>
+      <div class="segmented">${state.merchants
+        .filter((m) => m.online)
+        .map((m) => `<button class="btn btn-quiet btn-small" data-poison="${m.id}" aria-pressed="${Boolean(m.poisoned?.length)}">${esc(shopName(m.id))}</button>`)
+        .join('')}</div>
+      ${state.merchants
+        .filter((m) => m.poisoned?.length)
+        .map((m) => `<p class="poison-now">${esc(L.poisonNow(`${state.poison[m.id] || m.poisoned[0]}, ${shopName(m.id)}`))}</p>`)
+        .join('')}
+      <p class="hint lab-note">${L.poisonNote}</p>
+    </div>
     <div class="panel-block">
       <h3>${L.labTitle}</h3>
       <p class="hint">${L.labHint}</p>
@@ -587,6 +905,20 @@ function renderLab() {
     }),
   );
   $('#lab-run').addEventListener('click', runLab);
+  panel.querySelectorAll('[data-poison]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      const shop = state.merchants.find((m) => m.id === button.dataset.poison);
+      button.disabled = true;
+      try {
+        const result = await api(`/svc/${shop.id}/admin/poison`, { on: !shop.poisoned?.length });
+        shop.poisoned = result.poisoned ? [result.sku] : [];
+        state.poison[shop.id] = result.title;
+      } catch (error) {
+        labResult = { flagged: false, score: 0, findings: [{ rule: 'error', excerpt: error.message }] };
+      }
+      renderLab();
+    }),
+  );
 }
 
 function labVerdict(result) {
@@ -641,7 +973,9 @@ function renderMoney() {
           ? `<ul class="rows">${orders
               .map(
                 (o) => `<li><div class="row-head"><span>${esc(o.items.map((i) => i.title).join(', '))}</span><span class="status status-${ORDER_TONE[o.status] || 'wait'}">${L.orderStatus[o.status] || esc(o.status)}</span></div>
-                  <div class="row-sub">${esc(shopName(o.merchant_id))}, ${esc(o.order_id)}${o.delivery ? `, ${L.deliveryLabel(L.delivery[o.delivery.status] || o.delivery.status)}` : ''}</div>
+                  <div class="row-sub">${o.netPayableGel !== undefined ? L.cartNet(gel(o.total), gel(o.netPayableGel)) : gel(o.total)}, ${esc(shopName(o.merchant_id))}, ${esc(o.order_id)}${o.delivery ? `, ${L.deliveryLabel(L.delivery[o.delivery.status] || o.delivery.status)}` : ''}${o.paid_by === 'gift_card' ? `, ${L.paidByGift}` : ''}</div>
+                  ${o.recipient ? `<div class="row-sub">${esc(L.recipientLine(`${o.recipient.recipientName}, ${o.recipient.recipientAddress}`))}</div>` : ''}
+                  ${escrowLine(o)}
                   ${orderActions(o)}</li>`,
               )
               .join('')}</ul>`
@@ -655,22 +989,137 @@ function renderMoney() {
       refresh();
     }),
   );
-  $('#panel-money').querySelectorAll('[data-ask-refund]').forEach((button) =>
-    button.addEventListener('click', () => {
-      sendMessage(L.refundRequest(button.dataset.askRefund));
-      $('.column-talk').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }),
-  );
-  $('#panel-money').querySelectorAll('[data-delivery]').forEach((button) =>
+  const panel = $('#panel-money');
+  $('#cap-test')?.addEventListener('click', async (event) => {
+    event.currentTarget.disabled = true;
+    try {
+      await api('/svc/guard/demo/overspend', { mandate_id: state.guard?.mandate?.id || state.mandate?.id || null });
+    } catch (error) {
+      state.events.push({ type: 'error', message: error.message });
+      renderTalk();
+    }
+    refresh();
+  });
+  const orderOf = (id) => orders.find((o) => o.order_id === id);
+  panel.querySelectorAll('[data-confirm]').forEach((button) =>
     button.addEventListener('click', async () => {
       button.disabled = true;
-      await api(`/svc/${button.dataset.shop}/admin/orders/${button.dataset.order}/delivery`, {
-        status: button.dataset.delivery,
-        note: button.dataset.delivery === 'damaged' ? L.damageNote : '',
-      });
+      try {
+        await api(`/api/orders/${button.dataset.shop}/${button.dataset.confirm}/confirm-delivery`, {});
+      } catch (error) {
+        state.events.push({ type: 'error', message: L.confirmFailed(error.message) });
+        renderTalk();
+      }
       refresh();
     }),
   );
+  panel.querySelectorAll('[data-defect]').forEach((button) =>
+    button.addEventListener('click', () => {
+      state.defect = state.defect === button.dataset.defect ? null : button.dataset.defect;
+      state.defectImage = null;
+      renderMoney();
+    }),
+  );
+  panel.querySelectorAll('[data-sample-shot]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      const kind = button.dataset.sampleShot;
+      state.defectImage = { kind, src: await rasterize(SAMPLES[kind], 'image/png', 900) };
+      renderMoney();
+    }),
+  );
+  panel.querySelector('[data-upload]')?.addEventListener('click', () => photoInput.click());
+  panel.querySelector('[data-defect-close]')?.addEventListener('click', () => {
+    state.defect = null;
+    state.defectImage = null;
+    renderMoney();
+  });
+  panel.querySelector('[data-defect-send]')?.addEventListener('click', () => sendDefect(orderOf(state.defect)));
+}
+
+// ---------- Wallet & perks ----------
+const shortKey = (key) => `${String(key).slice(0, 6)}…${String(key).slice(-4)}`;
+
+function couponTicket(c) {
+  const scope = c.scope === 'merchant' ? L.couponScopeShop(shopName(c.merchant_id)) : L.couponScopePlatform;
+  const terms = [scope, c.min_spend_gel ? L.couponMin(gel(c.min_spend_gel)) : '', c.expires_at ? L.couponUntil(c.expires_at.slice(0, 10)) : ''].filter(Boolean).join(', ');
+  const links = [
+    c.nft_explorer_url ? `<a class="chain-link" href="${esc(c.nft_explorer_url)}" target="_blank" rel="noopener">${L.nftLink} ${esc(shortKey(c.nft_mint))}</a>` : '',
+    c.burn_signature ? `<a class="chain-link" href="${esc(`https://explorer.solana.com/tx/${c.burn_signature}?cluster=devnet`)}" target="_blank" rel="noopener">${L.burnLink}</a>` : '',
+  ].filter(Boolean);
+  return `<li class="ticket ticket-${esc(c.status)}">
+      <div class="ticket-value">${esc(L.couponValue(c))}</div>
+      <div class="ticket-body">
+        <p class="ticket-title">${esc(lang === 'en' ? c.title_en : c.title)}</p>
+        <p class="ticket-terms">${esc(terms)}</p>
+        <p class="ticket-foot"><span class="status status-${c.status === 'active' ? 'good' : c.status === 'redeemed' ? 'bad' : 'wait'}">${L.couponStatus[c.status] || esc(c.status)}</span>${links.join('')}</p>
+      </div>
+      ${c.status === 'redeemed' ? `<span class="ticket-burned" aria-hidden="true">${lang === 'en' ? 'BURNED' : 'დამწვარი'}</span>` : ''}
+    </li>`;
+}
+
+function renderPerks() {
+  const panel = $('#panel-perks');
+  const p = state.perks;
+  if (!p) {
+    panel.innerHTML = `<p class="ledger-empty">${L.perksLoading}</p>`;
+    return;
+  }
+  const tier = p.points.tier;
+  const nextName = tier.next ? L.tierNames[tier.next === 500 ? 'silver' : 'gold'] : null;
+  const progress = tier.next ? Math.min(100, (p.points.lifetime / tier.next) * 100) : 100;
+  const coupons = [...p.coupons].sort((a, b) => (a.status === 'redeemed') - (b.status === 'redeemed'));
+  panel.innerHTML = `
+    <div class="panel-block perks-points">
+      <h3>${L.pointsTitle}</h3>
+      <div class="stat"><span class="stat-value">${p.points.available}</span><span class="stat-label">${L.pointsLabel}</span></div>
+      <div class="tier tier-${esc(tier.id)}">
+        <div class="tier-top"><b>${esc(L.tier(L.tierNames[tier.id]))}</b><span>${tier.next ? esc(L.tierNext(tier.next - p.points.lifetime, nextName)) : L.tierTop}</span></div>
+        <div class="tier-bar" role="img" aria-label="${esc(L.tier(L.tierNames[tier.id]))}"><span style="width:${progress}%"></span></div>
+      </div>
+      <p class="hint">${L.pointsRule}</p>
+      <button class="btn btn-small btn-ask" id="mint-coupon" ${p.points.available >= 200 && !state.minting ? '' : 'disabled'}>${state.minting ? L.minting : L.mintCoupon}</button>
+      <p class="hint perks-note">${L.mintCouponHint}</p>
+      ${state.perksError ? `<p class="doc-error">${esc(state.perksError)}</p>` : ''}
+      ${
+        p.points.history.length
+          ? `<details class="points-history"><summary>${L.pointsHistory}</summary><ul class="rows">${p.points.history
+              .map((h) => `<li><div class="row-head"><span>${L.pointsReason[h.reason] || esc(h.reason)}</span><span class="points-change ${h.change < 0 ? 'minus' : ''}">${h.change > 0 ? '+' : '−'}${Math.abs(h.change)}</span></div><div class="row-sub">${time(h.at)}${h.ref ? `, ${esc(h.ref)}` : ''}</div></li>`)
+              .join('')}</ul></details>`
+          : ''
+      }
+    </div>
+    <div class="panel-block">
+      <h3>${L.couponsTitle}</h3>
+      <p class="hint">${L.couponsHint}</p>
+      ${coupons.length ? `<ul class="tickets">${coupons.map(couponTicket).join('')}</ul>` : `<p class="ledger-empty">${L.couponsNone}</p>`}
+    </div>
+    <div class="panel-block">
+      <h3>${L.giftCardsTitle}</h3>
+      <p class="hint">${L.giftCardsHint}</p>
+      ${
+        p.gift_cards.length
+          ? `<ul class="rows gift-cards">${p.gift_cards
+              .map(
+                (g) => `<li><div class="row-head"><span class="gift-code">${esc(g.code)}</span><span class="status status-${g.status === 'active' && g.available_gel > 0 ? 'good' : 'wait'}">${g.status === 'void' ? L.giftCardVoid : esc(L.giftCardOf(gel(g.available_gel), gel(g.initial_gel)))}</span></div>
+                  <div class="row-sub">${g.recipient_name ? esc(L.giftCardFor(g.recipient_name)) : L.giftCardOwn}${g.message ? `, „${esc(g.message)}“` : ''}</div></li>`,
+              )
+              .join('')}</ul>`
+          : `<p class="ledger-empty">${L.giftCardsNone}</p>`
+      }
+    </div>`;
+  $('#mint-coupon')?.addEventListener('click', async () => {
+    state.minting = true;
+    state.perksError = '';
+    renderPerks();
+    try {
+      const result = await api('/api/perks/mint-coupon', {});
+      state.perks = result.perks;
+    } catch (error) {
+      state.perksError = L.mintFailed(error.message);
+    }
+    state.minting = false;
+    renderPerks();
+  });
 }
 
 // ---------- Live data ----------
@@ -679,16 +1128,19 @@ function refresh() {
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(async () => {
     const id = state.mandate?.id;
-    const [guard, audit, bank, ...shops] = await Promise.all([
+    const [guard, audit, bank, perks, ...shops] = await Promise.all([
       id ? api(`/svc/guard/state?mandate=${id}`).catch(() => null) : null,
       id ? api(`/svc/guard/audit?mandate=${id}`).catch(() => null) : null,
       api('/svc/bank/admin/state').catch(() => null),
+      api('/api/perks').catch(() => null),
       ...state.merchants.map((m) => api(`/svc/${m.id}/admin/state`).catch(() => ({ orders: [] }))),
     ]);
     if (guard) state.guard = guard;
     if (audit) state.audit = audit.entries;
     state.bank = bank;
     state.shops = shops;
+    if (perks) state.perks = perks;
+    renderPerks();
     if (state.mandate) renderMandate(); // before signing, the form keeps what the user typed
     renderApproval();
     renderAudit();
@@ -776,6 +1228,7 @@ renderChrome();
   renderMandateForm();
   renderTalk();
   renderAudit();
+  renderPerks();
   renderLab();
   refresh();
 })();

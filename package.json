@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node scripts/start.mjs",
-    "test": "node --test --test-concurrency=1 test/unit.test.mjs test/e2e.test.mjs",
+    "test": "node --test --test-concurrency=1 test/unit.test.mjs test/e2e.test.mjs test/token.test.mjs test/perks.test.mjs",
     "redteam": "node scripts/redteam.mjs",
     "solana:setup": "node scripts/solana-setup.mjs",
     "solana:check": "node scripts/solana-check.mjs"

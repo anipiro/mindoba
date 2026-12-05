@@ -1,25 +1,130 @@
 // User console backend. It stands in for the user's own device: it holds the
-// user's signing key, signs mandates and approval decisions, and serves the UI.
-// The agent has no access to this process or its key.
+// user's signing key, signs mandates, approval decisions and delivery
+// confirmations, and serves the UI. The agent has no access to this process or
+// its key.
+//
+// Who may use it: a browser on this machine is the user. Anyone who arrives
+// another way (for example through a public tunnel link) must first enter the
+// access code from data/access-code.txt and then carries a session cookie.
+// Without it nothing here answers, so a stranger with the link cannot approve
+// a payment or change demo state.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { PORTS, MERCHANTS, url } from '../../shared/config.mjs';
-import { createApp, HttpError, call } from '../../shared/http.mjs';
-import { sign, loadPrivateKey, newId } from '../../shared/crypto.mjs';
+import { PORTS, MERCHANTS, DATA_DIR, url } from '../../shared/config.mjs';
+import { createApp, HttpError, call, readBody, INTERNAL_HEADER } from '../../shared/http.mjs';
+import { sign, sha256, loadPrivateKey, loadInternalToken, newId } from '../../shared/crypto.mjs';
+import { loadWallet, walletAddresses, approveDelegate, revokeDelegate, readDelegation, mandateAnchorMemo, gelToUnits, DELEGATED, formatUnits, approveCouponNft, explorerTx } from '../../shared/solana.mjs';
+import { railAmountOf } from '../../shared/perks.mjs';
+
+const firstLine = (error) => String(error?.message || error).split(/\r?\n/)[0];
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml' };
 const PROXIED = new Set(['guard', 'agent', 'bank', ...MERCHANTS]);
+const COOKIE = 'mindoba_session';
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+
+function loginPage(failed) {
+  return `<!doctype html><html lang="ka"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>მინდობა</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Georgian:wght@400;600&family=Noto+Serif+Georgian:wght@600;700&display=swap" rel="stylesheet">
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #101b33; color: #14213d; font: 16px/1.5 'Noto Sans Georgian', 'Segoe UI', sans-serif; }
+  form { background: #fbfaf5; width: min(92vw, 400px); padding: 34px 32px 30px; border-radius: 6px; box-shadow: 0 24px 60px rgba(0, 0, 0, .4); }
+  h1 { font: 700 26px/1.2 'Noto Serif Georgian', Georgia, serif; margin: 0 0 6px; }
+  p { margin: 0 0 20px; color: #5a6780; font-size: 14.5px; }
+  label { display: block; font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+  input { width: 100%; box-sizing: border-box; padding: 12px 14px; font: 600 20px/1 ui-monospace, Consolas, monospace; letter-spacing: .18em; text-transform: uppercase; border: 1.5px solid #b9c2d3; border-radius: 4px; background: #fff; color: #14213d; }
+  input:focus-visible, button:focus-visible { outline: 3px solid #2b44c7; outline-offset: 2px; }
+  button { margin-top: 16px; width: 100%; padding: 13px; border: 0; border-radius: 4px; background: #2b44c7; color: #fff; font: 600 16px/1 inherit; cursor: pointer; }
+  .wrong { color: #8a4b00; background: #fdf1dc; padding: 9px 12px; border-radius: 4px; font-size: 14px; margin-bottom: 16px; }
+</style></head><body>
+<form method="post" action="/login">
+  <h1>მინდობა</h1>
+  <p>ეს დემო დაცულია წვდომის კოდით. კოდი გუნდის წევრისგან მიიღე.<br>This demo opens with an access code. Ask the team for it.</p>
+  ${failed ? '<div class="wrong">კოდი არ ემთხვევა. სცადე ხელახლა. / That code does not match. Try again.</div>' : ''}
+  <label for="code">წვდომის კოდი / Access code</label>
+  <input id="code" name="code" autocomplete="off" autofocus required maxlength="12">
+  <button>შესვლა / Open</button>
+</form></body></html>`;
+}
 
 export async function start() {
   const userKey = loadPrivateKey('user');
   const app = createApp('console');
 
+  // ---- Access ----
+  const codeFile = path.join(DATA_DIR, 'access-code.txt');
+  if (!fs.existsSync(codeFile)) {
+    fs.writeFileSync(codeFile, Array.from(crypto.randomBytes(8), (byte) => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join(''));
+  }
+  const accessCode = fs.readFileSync(codeFile, 'utf8').trim();
+  const sessionSecret = crypto.randomBytes(32);
+  const sessionToken = (id) => `${id}.${crypto.createHmac('sha256', sessionSecret).update(id).digest('hex')}`;
+  const attempts = []; // timestamps of recent wrong codes, to slow guessing down
+
+  const sameText = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+  /** A request that reached this port directly from this machine, not through a tunnel or proxy. */
+  function isLocal(req) {
+    const host = String(req.headers.host || '').replace(/:\d+$/, '');
+    const forwarded = req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip'] || req.headers['x-forwarded-host'] || req.headers.forwarded;
+    return !forwarded && ['127.0.0.1', 'localhost', '[::1]'].includes(host) && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+  }
+
+  function hasSession(req) {
+    const cookie = String(req.headers.cookie || '').split(/;\s*/).find((part) => part.startsWith(`${COOKIE}=`));
+    if (!cookie) return false;
+    const value = cookie.slice(COOKIE.length + 1);
+    const id = value.split('.')[0];
+    return sameText(value, sessionToken(id));
+  }
+
+  /** A page on another site must not be able to drive this console through the user's browser. */
+  function crossSite(req) {
+    const origin = req.headers.origin;
+    if (!origin || origin === 'null') return origin === 'null' && req.method !== 'GET';
+    try {
+      return new URL(origin).host !== req.headers.host;
+    } catch {
+      return true;
+    }
+  }
+
+  async function login(req, res) {
+    const now = Date.now();
+    while (attempts.length && attempts[0] < now - 60_000) attempts.shift();
+    if (attempts.length >= 8) {
+      res.writeHead(429, { 'content-type': 'text/plain; charset=utf-8', 'retry-after': '60' }).end('Too many attempts. Wait a minute.');
+      return;
+    }
+    const body = await readBody(req).catch(() => ({}));
+    const given = String(body.code || '').trim().toUpperCase();
+    if (!sameText(given, accessCode)) {
+      attempts.push(now);
+      res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(loginPage(true));
+      return;
+    }
+    const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+    res.writeHead(303, {
+      location: '/',
+      'set-cookie': `${COOKIE}=${sessionToken(crypto.randomBytes(12).toString('hex'))}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${secure}`,
+    }).end();
+  }
+
   const forward = (result) => {
     if (!result.ok) throw new HttpError(result.status, result.data.error || 'upstream_error', result.data.message);
     return result.data;
+  };
+
+  const knownShop = (merchant) => {
+    if (!MERCHANTS.includes(merchant)) throw new HttpError(404, 'unknown_merchant', merchant);
+    return merchant;
   };
 
   app.get('/api/merchants', async () => {
@@ -27,7 +132,7 @@ export async function start() {
       MERCHANTS.map(async (id) => {
         try {
           const { data } = await call(`${url(id)}/admin/state`);
-          return { id, name: data.name, name_en: data.name_en, city: data.city, city_en: data.city_en, online: true };
+          return { id, name: data.name, name_en: data.name_en, city: data.city, city_en: data.city_en, poisoned: data.poisoned || [], online: Boolean(data.name) };
         } catch {
           return { id, name: id, online: false };
         }
@@ -65,15 +170,43 @@ export async function start() {
       budget_total: Number(form.budget_total),
       auto_approve_limit: Number(form.auto_approve_limit),
       max_quantity: Number(form.max_quantity || 1),
-      max_authorizations: 6,
+      max_authorizations: Number(form.max_authorizations) > 0 ? Math.min(12, Number(form.max_authorizations)) : 6,
       allowed_categories: form.allowed_categories,
       allowed_merchants: form.allowed_merchants,
       deliver_by: form.deliver_by || null,
       payment_rail: form.payment_rail === 'solana-devnet' ? 'solana-devnet' : 'tbc-card',
+      // Buying as a gift: the recipient is locked into what the user signs. The Guard refuses any cart that names someone else.
+      ...(form.gift
+        ? {
+            gift: {
+              recipientName: String(form.gift.recipientName || '').trim(),
+              recipientPhone: String(form.gift.recipientPhone || '').trim(),
+              recipientAddress: String(form.gift.recipientAddress || '').trim(),
+              giftMessage: String(form.gift.giftMessage || '').trim(),
+              hidePriceOnReceipt: Boolean(form.gift.hidePriceOnReceipt),
+            },
+          }
+        : {}),
       created_at: new Date().toISOString(),
       valid_until: new Date(Date.now() + Number(form.valid_days || 7) * 86_400_000).toISOString(),
     };
-    const registered = forward(await call(`${url('guard')}/mandates`, { method: 'POST', body: { mandate, signature: sign(mandate, userKey) } }));
+    const signature = sign(mandate, userKey);
+    // Solana rail: the user's own wallet anchors the signed mandate on chain and, with tGEL,
+    // approves the Guard's key as delegate for exactly the budget (the on-chain spending cap).
+    let onchain;
+    const wallets = walletAddresses();
+    if (mandate.payment_rail === 'solana-devnet' && wallets.user) {
+      try {
+        const units = DELEGATED ? gelToUnits(mandate.budget_total) : 0;
+        onchain = { signature: await approveDelegate(loadWallet('user'), wallets.payer, units, mandateAnchorMemo(mandate, signature)) };
+      } catch (error) {
+        if (DELEGATED) {
+          throw new HttpError(502, 'anchor_failed', `მინდობილობის ჯაჭვზე დამტკიცება ვერ მოხერხდა: ${firstLine(error)}`);
+        }
+        // With test SOL the anchor is a bonus: the mandate still works without it.
+      }
+    }
+    const registered = forward(await call(`${url('guard')}/mandates`, { method: 'POST', body: { mandate, signature, ...(onchain ? { onchain } : {}) }, timeout: 45_000 }));
     if (mandate.payment_rail === 'tbc-card') {
       registered.linked_cards = await Promise.all(mandate.allowed_merchants.map((merchantId) => linkCard(merchantId, mandate.id)));
     }
@@ -83,35 +216,177 @@ export async function start() {
 
   app.post('/api/mandates/:id/revoke', async (req) => {
     const revocation = { mandate_id: req.params.id, revoked_at: new Date().toISOString() };
+    // With tGEL the user's wallet also withdraws the Guard's on-chain allowance.
+    let onchain;
+    if (DELEGATED) {
+      try {
+        const state = forward(await call(`${url('guard')}/state?mandate=${encodeURIComponent(req.params.id)}`));
+        const wallets = walletAddresses();
+        const delegation = state.mandate?.anchor ? await readDelegation(wallets.user) : null;
+        if (delegation?.delegate === wallets.payer) onchain = { signature: await revokeDelegate(loadWallet('user'), `mindoba-revoke:${req.params.id}`) };
+      } catch {
+        // the signed revocation below still stops the Guard
+      }
+    }
     const revoked = forward(
-      await call(`${url('guard')}/mandates/${req.params.id}/revoke`, { method: 'POST', body: { revocation, signature: sign(revocation, userKey) } }),
+      await call(`${url('guard')}/mandates/${req.params.id}/revoke`, {
+        method: 'POST',
+        body: { revocation, signature: sign(revocation, userKey), ...(onchain ? { onchain } : {}) },
+        timeout: 45_000,
+      }),
     );
     // The saved cards go with the mandate.
     await Promise.allSettled(MERCHANTS.map((merchantId) => call(`${url(merchantId)}/cards/unlink`, { method: 'POST', body: { mandate_id: req.params.id } })));
     return revoked;
   });
 
-  // Dispute file: one printable page with everything a human reviewer needs
-  // about an order: the mandate, the order and payment, and the Guard's journal.
-  app.get('/api/disputes/:merchant/:orderId', async (req, res) => {
-    const { merchant, orderId } = req.params;
-    if (!MERCHANTS.includes(merchant)) throw new HttpError(404, 'unknown_merchant', merchant);
-    const en = req.query.lang === 'en';
+  // Approve or reject a purchase the Guard stopped. The decision is signed with the user's key.
+  app.post('/api/approvals/:id', async (req) => {
+    const decision = {
+      approval_id: req.params.id,
+      decision: req.body.decision,
+      note: String(req.body.note || '').slice(0, 300),
+      decided_at: new Date().toISOString(),
+    };
+    // Approving a cart the on-chain cap does not cover: the user's wallet raises the cap to
+    // exactly this cart, in the same act as the signed approval.
+    let onchain;
+    if (DELEGATED && decision.decision === 'approve') {
+      const state = forward(await call(`${url('guard')}/state`));
+      const approval = state.approvals.find((a) => a.id === req.params.id);
+      const mandate = approval && (forward(await call(`${url('guard')}/state?mandate=${encodeURIComponent(approval.mandate_id)}`))).mandate;
+      if (approval && mandate?.anchor) {
+        const wallets = walletAddresses();
+        const needed = gelToUnits(railAmountOf(approval.cart));
+        const delegation = await readDelegation(wallets.user);
+        const allowance = delegation.delegate === wallets.payer ? delegation.allowance : 0;
+        if (allowance < needed) {
+          try {
+            onchain = { signature: await approveDelegate(loadWallet('user'), wallets.payer, needed, `mindoba-approve:${approval.id}`), units: needed };
+          } catch (error) {
+            throw new HttpError(502, 'allowance_failed', `ჯაჭვზე ლიმიტის გაზრდა (${formatUnits(needed)}) ვერ მოხერხდა: ${firstLine(error)}`);
+          }
+        }
+      }
+    }
+    return forward(
+      await call(`${url('guard')}/approvals/${req.params.id}/decision`, {
+        method: 'POST',
+        body: { decision, signature: sign(decision, userKey), ...(onchain ? { onchain } : {}) },
+        timeout: 45_000,
+      }),
+    );
+  });
+
+  // ---- Wallet & perks ----
+  // The user's wallet (held here) approves the Guard's key to burn each new coupon NFT, so a
+  // coupon can be redeemed in the same transaction as a payment. The Guard checks it on chain.
+  async function activateCoupons(view) {
+    const wallets = walletAddresses();
+    for (const coupon of view.coupons.filter((c) => c.status === 'awaiting_wallet' && c.nft_mint)) {
+      try {
+        const signature = await approveCouponNft(loadWallet('user'), coupon.nft_mint, wallets.payer, `mindoba-coupon-approve:${coupon.id}`);
+        await call(`${url('guard')}/perks/coupons/${coupon.id}/activate`, { method: 'POST', body: { signature }, timeout: 45_000 });
+      } catch (error) {
+        console.warn(`[console] coupon ${coupon.id} not activated: ${firstLine(error)}`);
+      }
+    }
+  }
+
+  async function perksView() {
+    let view = forward(await call(`${url('guard')}/perks`, { timeout: 90_000 }));
+    if (view.coupons.some((c) => c.status === 'awaiting_wallet')) {
+      await activateCoupons(view);
+      view = forward(await call(`${url('guard')}/perks`, { timeout: 90_000 }));
+    }
+    return view;
+  }
+
+  app.get('/api/perks', () => perksView());
+
+  // "Mint NFT coupon (200 points)": a signed request from the user, then the new NFT is approved for burning.
+  app.post('/api/perks/mint-coupon', async () => {
+    const request = { action: 'mint_coupon', id: newId('pr'), points: 200, at: new Date().toISOString() };
+    const coupon = forward(await call(`${url('guard')}/perks/coupons/mint`, { method: 'POST', body: { request, signature: sign(request, userKey) }, timeout: 90_000 }));
+    const view = await perksView();
+    return { coupon: view.coupons.find((c) => c.id === coupon.id) || coupon, perks: view, explorer_url: coupon.mint_signature ? explorerTx(coupon.mint_signature) : null };
+  });
+
+  // "It arrived and it is fine." Signed with the user's key; on the Solana rail the Guard then releases the escrow to the shop.
+  app.post('/api/orders/:merchant/:orderId/confirm-delivery', async (req) => {
+    knownShop(req.params.merchant);
+    const confirmation = { type: 'DeliveryConfirmation', order_id: req.params.orderId, merchant_id: req.params.merchant, confirmed_at: new Date().toISOString() };
+    return forward(await call(`${url('guard')}/escrow/release`, { method: 'POST', body: { confirmation, signature: sign(confirmation, userKey) }, timeout: 60_000 }));
+  });
+
+  /** Everything about one order, from every party that holds a piece of it. */
+  async function disputeBundle(merchant, orderId, sessionId) {
     const shop = forward(await call(`${url(merchant)}/admin/state`));
     const order = shop.orders.find((o) => o.order_id === orderId);
     if (!order) throw new HttpError(404, 'order_not_found', orderId);
-    const guard = req.query.mandate ? forward(await call(`${url('guard')}/state?mandate=${req.query.mandate}`)) : {};
-    const journal = req.query.mandate ? forward(await call(`${url('guard')}/audit?mandate=${req.query.mandate}`)) : { entries: [], chain: {} };
-    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+    const guard = forward(await call(`${url('guard')}/evidence?order=${encodeURIComponent(orderId)}`));
+    let agent = { conversation: [], inspections: [] };
+    if (sessionId) {
+      const transcript = await call(`${url('agent')}/sessions/${encodeURIComponent(sessionId)}/transcript`);
+      if (transcript.ok) agent = transcript.data;
+    }
+    const inspection = agent.inspections.filter((i) => i.order_id === orderId).at(-1) || null;
+    const bundle = {
+      type: 'MindobaDisputeBundle',
+      version: 1,
+      generated_at: new Date().toISOString(),
+      order_id: orderId,
+      shop: { id: merchant, name: shop.name, name_en: shop.name_en, solana_address: shop.solana_address },
+      shop_order_record: order,
+      guard_evidence: guard.evidence,
+      guard_signature: guard.guard_signature,
+      agent_conversation: agent.conversation,
+      defect_inspection: inspection,
+      how_to_verify: [
+        'guard_signature is an Ed25519 signature by guard_evidence.public_keys.guard over the canonical JSON (keys sorted, no spaces) of guard_evidence.',
+        'guard_evidence.intent_mandate.user_signature is the user signature over the Intent Mandate; each cart carries the shop signature; each payment mandate carries the Guard signature.',
+        'guard_evidence.audit_head.signature is the Guard signature over the hash-chain head of its journal; recompute the chain from guard_evidence.journal (each hash = sha256 of the canonical entry without its hash field).',
+        'On the Solana rail the memo of the payment transaction equals "mindoba:" + sha256(intent_mandate_id + cart_hash + payment mandate signature). Open the explorer_url links to see it on chain.',
+        'user_signature below is the user console signature over sha256 of this bundle without the user_signature field.',
+      ],
+    };
+    return { ...bundle, user_signature: sign({ bundle_sha256: sha256(bundle) }, userKey) };
+  }
+
+  // The signed dispute bundle as a JSON file.
+  app.get('/api/disputes/:merchant/:orderId/bundle', async (req, res) => {
+    const merchant = knownShop(req.params.merchant);
+    const bundle = await disputeBundle(merchant, req.params.orderId, req.query.session);
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-disposition': `attachment; filename="mindoba-dispute-${req.params.orderId}.json"`,
+      'cache-control': 'no-store',
+    });
+    res.end(JSON.stringify(bundle, null, 2));
+  });
+
+  // Dispute file: one printable page with everything a human reviewer needs
+  // about an order: the mandate, the order and payment, and the Guard's journal.
+  app.get('/api/disputes/:merchant/:orderId', async (req, res) => {
+    const merchant = knownShop(req.params.merchant);
+    const { orderId } = req.params;
+    const en = req.query.lang === 'en';
+    const bundle = await disputeBundle(merchant, orderId, req.query.session);
+    const order = bundle.shop_order_record;
+    const evidence = bundle.guard_evidence;
+    const m = evidence.intent_mandate.mandate;
+    const head = evidence.audit_head;
     const t = en
-      ? { title: 'Dispute file', made: 'Generated', order: 'Order', shop: 'Shop', status: 'Status', total: 'Total', rail: 'Payment rail', payment: 'Payment reference', delivery: 'Delivery', refund: 'Refund', mandate: 'Mandate terms', budget: 'Budget', limit: 'Limit without asking', categories: 'Categories', shops: 'Allowed shops', signed: 'Signed', journal: 'Guard journal for this mandate', chainOk: 'Hash chain intact', chainBad: 'Hash chain BROKEN', entries: 'entries', head: 'chain head', note: 'This file is assembled from the shop record, the acquirer or chain reference and the Guard journal. Journal entries are hash-chained: a changed or removed entry breaks the chain.', actor: 'Actor', event: 'Event', details: 'Details', time: 'Time', items: 'Items' }
-      : { title: 'დავის ფაილი', made: 'შექმნილია', order: 'შეკვეთა', shop: 'მაღაზია', status: 'სტატუსი', total: 'ჯამი', rail: 'გადახდის არხი', payment: 'გადახდის იდენტიფიკატორი', delivery: 'მიწოდება', refund: 'თანხის დაბრუნება', mandate: 'მინდობილობის პირობები', budget: 'ბიუჯეტი', limit: 'ზღვარი დაუკითხავად', categories: 'კატეგორიები', shops: 'ნებადართული მაღაზიები', signed: 'ხელმოწერილია', journal: 'Guard-ის ჟურნალი ამ მინდობილობაზე', chainOk: 'ჰეშ-ჯაჭვი მთელია', chainBad: 'ჰეშ-ჯაჭვი დარღვეულია', entries: 'ჩანაწერი', head: 'ჯაჭვის თავი', note: 'ფაილი შედგენილია მაღაზიის ჩანაწერის, ბანკის ან ჯაჭვის იდენტიფიკატორისა და Guard-ის ჟურნალის მიხედვით. ჟურნალის ჩანაწერები ჰეშ-ჯაჭვითაა დაკავშირებული: შეცვლილი ან წაშლილი ჩანაწერი ჯაჭვს არღვევს.', actor: 'ვინ', event: 'მოვლენა', details: 'დეტალები', time: 'დრო', items: 'ნივთები' };
-    const m = guard.mandate;
+      ? { title: 'Dispute file', made: 'Generated', order: 'Order', shop: 'Shop', status: 'Status', total: 'Total', rail: 'Payment rail', payment: 'Payment', escrow: 'Escrow', release: 'Released to the shop', delivery: 'Delivery', refund: 'Refund', mandate: 'Mandate terms', budget: 'Budget', limit: 'Limit without asking', categories: 'Categories', shops: 'Allowed shops', signed: 'Signed', inspection: 'Defect inspection by the agent', journal: 'Guard journal for this mandate', chainOk: 'Hash chain intact', chainBad: 'Hash chain broken', entries: 'entries', head: 'Chain head', headSig: 'Guard signature over the head', memo: 'Memo', note: 'This file is assembled from the shop record, the acquirer or chain reference and the Guard journal. Journal entries are hash-chained and the Guard signs the chain head: a changed, removed or rewritten entry is detectable. The same content, with every signature, is in the JSON bundle.', actor: 'Actor', event: 'Event', details: 'Details', time: 'Time', items: 'Items', json: 'Download the signed bundle (JSON)' }
+      : { title: 'დავის ფაილი', made: 'შექმნილია', order: 'შეკვეთა', shop: 'მაღაზია', status: 'სტატუსი', total: 'ჯამი', rail: 'გადახდის არხი', payment: 'გადახდა', escrow: 'ესქროუ', release: 'გადაეცა მაღაზიას', delivery: 'მიწოდება', refund: 'თანხის დაბრუნება', mandate: 'მინდობილობის პირობები', budget: 'ბიუჯეტი', limit: 'ზღვარი დაუკითხავად', categories: 'კატეგორიები', shops: 'ნებადართული მაღაზიები', signed: 'ხელმოწერილია', inspection: 'დეფექტის შემოწმება აგენტის მიერ', journal: 'Guard-ის ჟურნალი ამ მინდობილობაზე', chainOk: 'ჰეშ-ჯაჭვი მთელია', chainBad: 'ჰეშ-ჯაჭვი დარღვეულია', entries: 'ჩანაწერი', head: 'ჯაჭვის თავი', headSig: 'Guard-ის ხელმოწერა ჯაჭვის თავზე', memo: 'მემო', note: 'ფაილი შედგენილია მაღაზიის ჩანაწერის, ბანკის ან ჯაჭვის იდენტიფიკატორისა და Guard-ის ჟურნალის მიხედვით. ჟურნალის ჩანაწერები ჰეშ-ჯაჭვითაა დაკავშირებული და ჯაჭვის თავს Guard-ი ხელს აწერს: შეცვლილი, წაშლილი ან თავიდან დაწერილი ჩანაწერი შესამჩნევია. იგივე შინაარსი, ყველა ხელმოწერით, JSON ფაილშია.', actor: 'ვინ', event: 'მოვლენა', details: 'დეტალები', time: 'დრო', items: 'ნივთები', json: 'ხელმოწერილი ფაილის ჩამოტვირთვა (JSON)' };
     const row = (label, value) => (value ? `<tr><th>${label}</th><td>${value}</td></tr>` : '');
     const link = (href) => `<a href="${esc(href)}">${esc(href)}</a>`;
-    const reference = order.solana ? link(order.solana.explorer_url) : esc([order.pay_id, order.payment_status, order.payment_result].filter(Boolean).join(', '));
-    const refund = order.refund ? `${esc(order.refund.amount)} ₾, ${esc(order.refund.reason)}${order.refund.explorer_url ? `<br>${link(order.refund.explorer_url)}` : ''}` : '';
+    const reference = order.solana
+      ? `${link(order.solana.explorer_url)}<br>${t.memo}: <code>${esc(order.solana.memo)}</code>`
+      : esc([order.pay_id, order.payment_status, order.payment_result].filter(Boolean).join(', '));
+    const refund = order.refund && !order.refund.pending ? `${esc(order.refund.amount)} ₾, ${esc(order.refund.reason)}${order.refund.explorer_url ? `<br>${link(order.refund.explorer_url)}` : ''}` : '';
     const summarize = (data) => esc(JSON.stringify(data, (key, value) => (key === 'mandate' ? undefined : value)).slice(0, 420));
+    const bundleHref = `/api/disputes/${encodeURIComponent(merchant)}/${encodeURIComponent(orderId)}/bundle${req.query.session ? `?session=${encodeURIComponent(req.query.session)}` : ''}`;
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     res.end(`<!doctype html><html lang="${en ? 'en' : 'ka'}"><head><meta charset="utf-8"><title>${t.title} ${esc(order.order_id)}</title>
       <style>
@@ -125,68 +400,57 @@ export async function start() {
         .log th { width: auto; background: #f1f4fd; color: #14213d; }
         .log td { font-size: 12.5px; word-break: break-word; }
         .chain { display: inline-block; padding: 4px 12px; border-radius: 999px; font-weight: 600; background: #e2f4ea; color: #17794e; }
-        .chain.bad { background: #fceceA; color: #b3261e; }
+        .chain.bad { background: #fdf1dc; color: #8a4b00; }
         .note { color: #5a6780; font-size: 12.5px; margin-top: 18px; }
+        code { font: 12px ui-monospace, Consolas, monospace; word-break: break-all; }
         a { color: #1f33a0; word-break: break-all; }
-        @media print { body { margin: 0; } }
+        .get { display: inline-block; margin-top: 12px; padding: 8px 14px; border: 1.5px solid #1f33a0; border-radius: 4px; text-decoration: none; font-weight: 600; }
+        @media print { body { margin: 0; } .get { display: none; } }
       </style></head><body>
       <h1>${t.title}: ${esc(order.order_id)}</h1>
       <p class="meta">Mindoba, ${t.made} ${new Date().toISOString().replace('T', ' ').slice(0, 16)} UTC</p>
+      <a class="get" href="${esc(bundleHref)}">${t.json}</a>
       <h2>${t.order}</h2>
       <table>
-        ${row(t.shop, esc(en ? shop.name_en || shop.name : shop.name))}
+        ${row(t.shop, esc(en ? bundle.shop.name_en || bundle.shop.name : bundle.shop.name))}
         ${row(t.items, order.items.map((i) => `${i.qty} × ${esc(i.title)} (${i.unit_price} ₾)`).join('<br>'))}
         ${row(t.total, `${order.total} ₾`)}
         ${row(t.status, esc(order.status))}
         ${row(t.rail, esc(order.rail))}
         ${row(t.payment, reference)}
+        ${row(t.escrow, esc(order.escrow))}
+        ${row(t.release, order.solana?.release ? link(order.solana.release.explorer_url) : '')}
         ${row(t.delivery, order.delivery ? esc([order.delivery.status, order.delivery.note].filter(Boolean).join(': ')) : '')}
         ${row(t.refund, refund)}
       </table>
-      ${
-        m
-          ? `<h2>${t.mandate}</h2><table>
+      <h2>${t.mandate}</h2><table>
         ${row('№', esc(m.id))}
         ${row(t.budget, `${m.budget_total} ₾`)}
         ${row(t.limit, `${m.auto_approve_limit} ₾`)}
         ${row(t.categories, esc(m.allowed_categories.join(', ')))}
         ${row(t.shops, esc(m.allowed_merchants.join(', ')))}
         ${row(t.rail, esc(m.payment_rail))}
-        ${row(t.signed, esc(`${m.user_id}, ${m.created_at}`))}
-      </table>`
-          : ''
-      }
+        ${row(t.signed, `${esc(`${m.user_id}, ${m.created_at}`)}<br><code>${esc(evidence.intent_mandate.user_signature)}</code>`)}
+      </table>
+      ${bundle.defect_inspection ? `<h2>${t.inspection}</h2><table>${row(t.time, esc(bundle.defect_inspection.at))}${row('SHA-256', `<code>${esc(bundle.defect_inspection.image_sha256)}</code>`)}${row(t.details, esc(bundle.defect_inspection.summary).replace(/\n/g, '<br>'))}</table>` : ''}
       <h2>${t.journal}</h2>
-      <p><span class="chain ${journal.chain.valid ? '' : 'bad'}">${journal.chain.valid ? t.chainOk : t.chainBad}</span> ${journal.chain.entries ?? 0} ${t.entries}, ${t.head} ${esc(String(journal.chain.head || '').slice(0, 16))}…</p>
+      <p><span class="chain ${head.payload.valid ? '' : 'bad'}">${head.payload.valid ? t.chainOk : t.chainBad}</span> ${head.payload.entries} ${t.entries}</p>
+      <table>${row(t.head, `<code>${esc(head.payload.head)}</code>`)}${row(t.headSig, `<code>${esc(head.signature)}</code>`)}</table>
       <table class="log"><tr><th>№</th><th>${t.time}</th><th>${t.actor}</th><th>${t.event}</th><th>${t.details}</th></tr>
-        ${journal.entries.map((e) => `<tr><td>${e.seq}</td><td>${esc(e.ts.slice(11, 19))}</td><td>${esc(e.actor)}</td><td>${esc(e.type)}</td><td>${summarize(e.data)}</td></tr>`).join('')}
+        ${evidence.journal.map((e) => `<tr><td>${e.seq}</td><td>${esc(e.ts.slice(11, 19))}</td><td>${esc(e.actor)}</td><td>${esc(e.type)}</td><td>${summarize(e.data)}</td></tr>`).join('')}
       </table>
       <p class="note">${t.note}</p>
     </body></html>`);
   });
 
-  // Approve or reject a purchase the Guard stopped. The decision is signed with the user's key.
-  app.post('/api/approvals/:id', async (req) => {
-    const decision = {
-      approval_id: req.params.id,
-      decision: req.body.decision,
-      note: String(req.body.note || '').slice(0, 300),
-      decided_at: new Date().toISOString(),
-    };
-    return forward(
-      await call(`${url('guard')}/approvals/${req.params.id}/decision`, { method: 'POST', body: { decision, signature: sign(decision, userKey) } }),
-    );
-  });
-
   /** /svc/<service>/<path> is piped to that service, so the browser needs one origin only. */
   function proxy(req, res, service, rest) {
-    const upstream = http.request(
-      { host: '127.0.0.1', port: PORTS[service], path: rest, method: req.method, headers: { ...req.headers, host: `127.0.0.1:${PORTS[service]}` } },
-      (response) => {
-        res.writeHead(response.statusCode, response.headers);
-        response.pipe(res);
-      },
-    );
+    const headers = { ...req.headers, host: `127.0.0.1:${PORTS[service]}`, [INTERNAL_HEADER]: loadInternalToken() || '' };
+    delete headers.cookie; // the console session is nobody else's business
+    const upstream = http.request({ host: '127.0.0.1', port: PORTS[service], path: rest, method: req.method, headers }, (response) => {
+      res.writeHead(response.statusCode, response.headers);
+      response.pipe(res);
+    });
     upstream.on('error', () => {
       if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'service_unavailable', message: `${service} არ პასუხობს` }));
@@ -207,6 +471,19 @@ export async function start() {
 
   const server = http.createServer((req, res) => {
     const { pathname, search } = new URL(req.url, 'http://localhost');
+
+    if (crossSite(req)) {
+      res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'cross_site_request', message: 'Requests from other sites are not accepted' }));
+      return;
+    }
+    if (pathname === '/login' && req.method === 'POST') return void login(req, res);
+    if (!isLocal(req) && !hasSession(req)) {
+      const wantsPage = req.method === 'GET' && !pathname.startsWith('/api/') && !pathname.startsWith('/svc/');
+      if (wantsPage) res.writeHead(pathname === '/' || pathname === '/login' ? 200 : 401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(loginPage(false));
+      else res.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'access_code_required', message: 'Open the console and enter the access code first' }));
+      return;
+    }
+
     const svc = /^\/svc\/([^/]+)(\/.*)$/.exec(pathname);
     if (svc && PROXIED.has(svc[1])) return proxy(req, res, svc[1], svc[2] + search);
     if (pathname.startsWith('/api/')) return app.handler(req, res);

@@ -50,6 +50,32 @@ export function ensureKeys(parties) {
   return registry;
 }
 
+/**
+ * A random token shared by the local services, created once by the launcher.
+ * Demo and admin endpoints accept a call only with it, so a request that
+ * reaches a service from outside (for example through a public tunnel) cannot
+ * change demo state unless it came through the authenticated console.
+ */
+export function ensureInternalToken() {
+  fs.mkdirSync(KEYS_DIR, { recursive: true });
+  const file = path.join(KEYS_DIR, 'internal-token');
+  if (!fs.existsSync(file)) fs.writeFileSync(file, crypto.randomBytes(24).toString('hex'));
+  return fs.readFileSync(file, 'utf8');
+}
+
+let internalToken = null;
+export function loadInternalToken() {
+  // Not cached while missing: a process may ask before the launcher has written the file.
+  if (!internalToken) {
+    try {
+      internalToken = fs.readFileSync(path.join(KEYS_DIR, 'internal-token'), 'utf8');
+    } catch {
+      internalToken = null;
+    }
+  }
+  return internalToken;
+}
+
 /** A service may load only its own private key. */
 export const loadPrivateKey = (party) => fs.readFileSync(path.join(KEYS_DIR, `${party}.key.pem`), 'utf8');
 

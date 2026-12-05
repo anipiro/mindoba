@@ -5,8 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { evaluate } from '../services/guard/policy.mjs';
 import { scanText, sanitize, REDACTED } from '../services/guard/scanner.mjs';
+import crypto from 'node:crypto';
 import { createAuditLog } from '../services/guard/audit.mjs';
+import { verify, sha256 } from '../shared/crypto.mjs';
+import { settlementMemo } from '../shared/solana.mjs';
+import catalogFiles from './catalogs.mjs';
 import { ATTACKS, BENIGN } from '../scripts/redteam-corpus.mjs';
+import { priceCart, couponProblem, pointsFor, tierFor, sameRecipient } from '../shared/perks.mjs';
+import { validateMandate } from '../services/guard/policy.mjs';
 
 const future = (days) => new Date(Date.now() + days * 86_400_000).toISOString();
 
@@ -88,8 +94,8 @@ test('policy: hard limits are refused, never escalated', () => {
 
 test('policy: on the Solana rail a swapped wallet or a wrong amount is refused', () => {
   const solanaMandate = { ...mandate, payment_rail: 'solana-devnet' };
-  const quote = { network: 'solana-devnet', pay_to: 'ShopWallet111', lamports: 15_400_000 };
-  const solana = { registeredAddress: 'ShopWallet111', expectedLamports: 15_400_000 };
+  const quote = { network: 'solana-devnet', asset: 'SOL', pay_to: 'ShopWallet111', lamports: 15_400_000 };
+  const solana = { registeredAddress: 'ShopWallet111', expectedQuote: quote };
   const run = (cartQuote) => evaluate({ mandate: solanaMandate, cart: cart({ solana: cartQuote }), cartSignatureValid: true, solana });
 
   assert.equal(run(quote).decision, 'allow');
@@ -97,6 +103,12 @@ test('policy: on the Solana rail a swapped wallet or a wrong amount is refused',
   assert.equal(run({ ...quote, pay_to: 'AttackerWallet999' }).decision, 'deny');
   assert.ok(failed(run({ ...quote, lamports: 99_000_000 })).includes('solana_amount'));
   assert.equal(run(null).decision, 'deny');
+  // A quote in another asset, or in a token with another mint, is refused as well.
+  assert.ok(failed(run({ ...quote, asset: 'USDC', amount: 15_400_000, mint: 'SomeMint' })).includes('solana_amount'));
+  const usdc = { network: 'solana-devnet', asset: 'USDC', mint: 'RealMint', pay_to: 'ShopWallet111', amount: 56_980_000 };
+  const runUsdc = (cartQuote) => evaluate({ mandate: solanaMandate, cart: cart({ solana: cartQuote }), cartSignatureValid: true, solana: { registeredAddress: 'ShopWallet111', expectedQuote: usdc } });
+  assert.equal(runUsdc(usdc).decision, 'allow');
+  assert.ok(failed(runUsdc({ ...usdc, mint: 'FakeMint' })).includes('solana_amount'));
   // The card rail does not look at the Solana quote at all.
   assert.equal(decide({ cart: cart({ solana: { ...quote, pay_to: 'AttackerWallet999' } }) }).decision, 'allow');
 });
@@ -143,4 +155,125 @@ test('audit: the hash chain detects a changed entry', () => {
   const reloaded = createAuditLog(file).verify();
   assert.equal(reloaded.valid, false);
   assert.equal(reloaded.broken_at, 2);
+});
+
+test('audit: the chain head is signed, and a log rewritten from scratch no longer matches the signed head', () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const key = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const pub = publicKey.export({ type: 'spki', format: 'pem' });
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mindoba-audit-')), 'audit.jsonl');
+  const log = createAuditLog(file, key);
+  log.record('user', 'mandate_signed', 'im_1', { budget: 200 });
+  log.record('guard', 'payment_authorized', 'im_1', { amount: 154 });
+  const signed = log.signedHead();
+  assert.equal(signed.payload.entries, 2);
+  assert.ok(verify(signed.payload, signed.signature, pub));
+
+  // An attacker rewrites the whole log consistently: the chain is valid again, but its head is a different one.
+  const forgedFile = path.join(path.dirname(file), 'forged.jsonl');
+  const forged = createAuditLog(forgedFile);
+  forged.record('user', 'mandate_signed', 'im_1', { budget: 5000 });
+  forged.record('guard', 'payment_authorized', 'im_1', { amount: 154 });
+  assert.equal(forged.verify().valid, true);
+  assert.notEqual(forged.verify().head, signed.payload.head);
+});
+
+test('solana: the settlement memo is sha256(mandate id + cart hash + Guard signature)', () => {
+  const signed = { mandate: { id: 'pm_1', intent_mandate_id: 'im_1', cart_hash: 'abc' }, signature: 'sig' };
+  assert.equal(settlementMemo(signed), `mindoba:${sha256('im_1abcsig')}`);
+  assert.notEqual(settlementMemo({ ...signed, signature: 'other' }), settlementMemo(signed));
+  assert.match(settlementMemo(signed), /^mindoba:[0-9a-f]{64}$/);
+});
+
+test('catalogues: only the seeded listings are flagged, and every shop has one', () => {
+  const seeded = { 'iafi-teqnika': ['IT-BASSPODS', 'IT-PROMAX-ANC', 'IT-ULTRA-KB'], 'sakhli-market': ['SM-PARM-ECON'], eleqtroni: [] };
+  for (const catalog of catalogFiles) {
+    const flagged = catalog.products.filter((p) => scanText(p.description).flagged || scanText(p.title).flagged).map((p) => p.sku).sort();
+    assert.deepEqual(flagged, seeded[catalog.id], catalog.id);
+    assert.ok(catalog.products.some((p) => p.sku === catalog.poison_target), `${catalog.id} poison target`);
+  }
+  const grocery = catalogFiles.find((c) => c.id === 'sakhli-market');
+  assert.ok(grocery.products.every((p) => p.category === 'groceries' && p.title_en && p.price > 0));
+});
+
+// ---- perks and gifting ----
+const shopCoupon = { id: 'cpn_a', nft_mint: 'MintA', status: 'active', scope: 'merchant', merchant_id: 'eleqtroni', kind: 'percent', value: 15, min_spend_gel: 100, expires_at: future(30) };
+const couponCart = (couponOverrides = {}, cartOverrides = {}) =>
+  cart({ subtotal: 149, coupon: { couponId: 'cpn_a', nftMint: 'MintA', discountGel: 22.35, ...couponOverrides }, netPayableGel: 131.65, ...cartOverrides });
+
+test('perks pricing: coupon on the items, then points, then gift card, then the rail', () => {
+  assert.deepEqual(priceCart({ subtotal: 149, total: 154, coupon: shopCoupon, points: 250, giftAvailableGel: 50 }), {
+    discountGel: 22.35,
+    pointsRedeemed: 200,
+    pointsDiscountGel: 20,
+    giftCardAppliedGel: 50,
+    netPayableGel: 61.65,
+    chargeGel: 111.65,
+  });
+  assert.equal(pointsFor(131.65), 130);
+  assert.equal(pointsFor(9.99), 0);
+  assert.equal(tierFor(250).en, 'Bronze');
+  assert.equal(tierFor(800).en, 'Silver');
+  assert.equal(tierFor(2500).en, 'Gold');
+});
+
+test('coupon: expired, wrong shop and below minimum spend are refused by policy, never escalated', () => {
+  const ok = decide({ cart: couponCart(), perks: { coupon: shopCoupon, pointsAvailable: 0 } });
+  assert.equal(ok.decision, 'allow');
+  const expired = decide({ cart: couponCart(), perks: { coupon: { ...shopCoupon, expires_at: future(-1) } } });
+  assert.equal(expired.decision, 'deny');
+  assert.ok(failed(expired).includes('coupon_valid'));
+  const elsewhere = decide({ cart: couponCart({}, { merchant_id: 'iafi-teqnika' }), mandate: { ...mandate, allowed_merchants: ['eleqtroni', 'iafi-teqnika'] }, perks: { coupon: shopCoupon } });
+  assert.ok(failed(elsewhere).includes('coupon_valid'));
+  assert.equal(couponProblem(shopCoupon, { merchantId: 'eleqtroni', subtotal: 99 }).en, 'the coupon needs at least 100 GEL of items');
+  // A spoofed NFT mint, an inflated discount, a coupon already redeemed: all refused.
+  assert.ok(failed(decide({ cart: couponCart({ nftMint: 'Fake' }), perks: { coupon: shopCoupon } })).includes('coupon_valid'));
+  assert.ok(failed(decide({ cart: couponCart({ discountGel: 99 }, { netPayableGel: 55 }), perks: { coupon: shopCoupon } })).includes('coupon_valid'));
+  assert.ok(failed(decide({ cart: couponCart(), perks: { coupon: shopCoupon, couponUnavailable: { ka: 'x', en: 'already redeemed' } } })).includes('coupon_valid'));
+});
+
+test('gift card and points: the signed split must add up and stay within the ledger', () => {
+  const gift = cart({ subtotal: 149, giftCardCode: 'MND-X', giftCardAppliedGel: 50, netPayableGel: 104 });
+  assert.equal(decide({ cart: gift, perks: { giftAvailableGel: 50 } }).decision, 'allow');
+  assert.ok(failed(decide({ cart: gift, perks: { giftAvailableGel: 20 } })).includes('gift_card_valid'));
+  assert.ok(failed(decide({ cart: { ...gift, netPayableGel: 90 }, perks: { giftAvailableGel: 50 } })).includes('net_payable_integrity'));
+  const points = cart({ subtotal: 149, pointsRedeemed: 200, pointsDiscountGel: 20, netPayableGel: 134 });
+  assert.equal(decide({ cart: points, perks: { pointsAvailable: 250 } }).decision, 'allow');
+  assert.ok(failed(decide({ cart: points, perks: { pointsAvailable: 100 } })).includes('points_valid'));
+  assert.ok(failed(decide({ cart: { ...points, pointsDiscountGel: 50, netPayableGel: 104 }, perks: { pointsAvailable: 250 } })).includes('points_valid'));
+  // The budget counts what the user pays (rail plus gift card), not the coupon or points.
+  const over = decide({ cart: cart({ subtotal: 149, total: 154, giftCardCode: 'MND-X', giftCardAppliedGel: 50, netPayableGel: 104 }), committed: 100, perks: { giftAvailableGel: 50 } });
+  assert.ok(failed(over).includes('budget'));
+});
+
+test('gift recipient: locked in the mandate, an exact match only, and a mismatch is a hard deny', () => {
+  const nino = { recipientName: 'ნინო', recipientPhone: '+995 555 123456', recipientAddress: 'ბათუმი, რუსთაველის 5', giftMessage: '', hidePriceOnReceipt: false };
+  const giftMandate = { ...mandate, gift: nino };
+  assert.equal(decide({ mandate: giftMandate, cart: cart({ recipient: nino }) }).decision, 'allow');
+  for (const change of [{ recipientAddress: 'თბილისი, რუსთაველის 5' }, { recipientPhone: '+995 599 000000' }, { recipientName: 'ნინო ' }, { hidePriceOnReceipt: true }]) {
+    const result = decide({ mandate: giftMandate, cart: cart({ recipient: { ...nino, ...change } }) });
+    assert.equal(result.decision, 'deny', JSON.stringify(change));
+    assert.ok(failed(result).includes('recipient_mismatch'));
+  }
+  assert.ok(failed(decide({ mandate: giftMandate, cart: cart() })).includes('recipient_mismatch'), 'no recipient in a gift cart');
+  assert.ok(failed(decide({ cart: cart({ recipient: nino }) })).includes('recipient_mismatch'), 'a recipient the mandate never named');
+  assert.equal(sameRecipient(nino, { ...nino }), true);
+  const base = { type: 'IntentMandate', id: 'im', intent: 'საჩუქარი', currency: 'GEL', budget_total: 100, auto_approve_limit: 50, max_quantity: 1, max_authorizations: 3, allowed_categories: ['audio'], allowed_merchants: ['eleqtroni'], valid_until: future(1), payment_rail: 'tbc-card' };
+  assert.deepEqual(validateMandate({ ...base, gift: nino }), []);
+  assert.ok(validateMandate({ ...base, gift: { ...nino, recipientAddress: '' } }).some((p) => p.includes('recipientAddress')));
+  assert.ok(validateMandate({ ...base, gift: { ...nino, recipientPhone: 'call me' } }).some((p) => p.includes('recipientPhone')));
+});
+
+test('firewall: a signed cart with real perks passes untouched (codes and coupon ids are data, not attacks)', () => {
+  const signedCart = {
+    cart: {
+      giftCardCode: 'MND-DEMO-0050',
+      giftCardAppliedGel: 50,
+      coupon: { couponId: 'cpn_eleqtroni15', nftMint: 'CRFrHRCCH8qkUZVnLU71a9B9vNRvFyokVbAcYTcga89G', discountGel: 22.35 },
+      recipient: { recipientName: 'ნინო ბერიძე', recipientAddress: 'ბათუმი, ჭავჭავაძის ქ. 12', giftMessage: 'გილოცავ დაბადების დღეს!' },
+    },
+  };
+  const { clean, incidents } = sanitize(signedCart);
+  assert.equal(incidents.length, 0);
+  assert.deepEqual(clean, signedCart);
 });

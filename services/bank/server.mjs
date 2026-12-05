@@ -18,7 +18,7 @@
 // what makes the control component impossible to bypass.
 import { pathToFileURL } from 'node:url';
 import { PORTS, MERCHANTS, SANDBOX_API_KEY, sandboxSecret, url } from '../../shared/config.mjs';
-import { createApp, HttpError, call } from '../../shared/http.mjs';
+import { createApp, HttpError, call, requireInternal } from '../../shared/http.mjs';
 import { verify, loadPublicKeys, newId } from '../../shared/crypto.mjs';
 
 const GUARD = 'mindoba-guard';
@@ -137,6 +137,10 @@ export async function start() {
     if (mandate.merchant_id !== merchantId) fail('Payment Mandate was issued for another merchant');
     if (mandate.currency !== currency) fail('Currency does not match the Payment Mandate');
     if (Math.abs(mandate.amount - amount) > 0.001) fail('Amount does not match the Payment Mandate');
+    // Perks (a coupon, points, a gift card) lower what the card is charged. The Guard signed that split:
+    // the card is charged exactly the net payable, never the gross total.
+    if (mandate.netPayableGel != null && Math.abs(mandate.netPayableGel - amount) > 0.001) fail('Amount does not match the net payable in the Payment Mandate');
+    if (mandate.netPayableGel === 0) fail('Nothing to charge: the Payment Mandate is paid by gift card');
     return mandate;
   }
 
@@ -268,6 +272,7 @@ export async function start() {
 
   // The cardholder completes the hosted page. In the demo the user console calls this on the user's behalf.
   app.post('/checkout/:payId/approve', (req) => {
+    requireInternal(req);
     const payment = payments.get(req.params.payId);
     if (!payment) throw problem(404, 'Not Found', 'No such payment');
     if (payment.status !== 'Created') throw problem(400, 'Bad Request', `Payment is already ${payment.status}`);
@@ -285,13 +290,17 @@ export async function start() {
   });
 
   // ---- Sandbox controls, used by the demo console only ----
-  app.get('/admin/state', () => ({
-    ...state,
-    savedCards: cards.size,
-    payments: [...payments.values()].filter((p) => p.amount > 0).map(view).reverse(),
-  }));
+  app.get('/admin/state', (req) => {
+    requireInternal(req);
+    return {
+      ...state,
+      savedCards: cards.size,
+      payments: [...payments.values()].filter((p) => p.amount > 0).map(view).reverse(),
+    };
+  });
 
   app.post('/admin/scenario', (req) => {
+    requireInternal(req);
     if (['approve', 'decline', 'timeout'].includes(req.body.nextOutcome)) state.nextOutcome = req.body.nextOutcome;
     if (Number.isFinite(req.body.payerBalance)) state.payerBalance = req.body.payerBalance;
     return state;

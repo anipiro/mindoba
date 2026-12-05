@@ -76,27 +76,31 @@
 
   <section class="slide arch">
     <h2>როგორ არის აწყობილი</h2>
-    <p class="sub">ხუთი ცალკე კომპონენტი. აგენტს არც გასაღები აქვს და არც ბანკთან წვდომა: ყველაფერი Guard-ზე გადის.</p>
+    <p class="sub">ცალკე პროცესები. აგენტს არც გასაღები აქვს, არც ბანკთან და Solana-სთან წვდომა: ყველაფერი Guard-ზე გადის.</p>
     <div class="flow">
       <div class="stack">
         <div class="box"><b>მომხმარებელი</b><span>ხელს აწერს მინდობილობას და ზღვარს მიღმა დასტურს</span><i class="key">მომხმარებლის გასაღები</i></div>
         <div class="box"><b>აგენტი</b><span>Claude, tool calling: ეძებს, ადარებს, ასაბუთებს</span><i class="key none">გასაღების გარეშე</i></div>
       </div>
       <div class="link">MCP</div>
-      <div class="box guard"><b>Mindoba Guard</b><span>წესები: ბიუჯეტი, კატეგორია, მაღაზია, ვადა</span><span>ფაიერვოლი: ფარული ინსტრუქციების ამოშლა</span><span>ადამიანის დასტური და აუდიტის ჯაჭვი</span><i class="key">ხელს აწერს გადახდის მინდობილობას</i></div>
+      <div class="box guard"><b>Mindoba Guard</b><span>წესები: ბიუჯეტი, კატეგორია, მაღაზია, ვადა</span><span>ფაიერვოლი: ფარული ინსტრუქციების ამოშლა</span><span>კუპონები, ქულები, სასაჩუქრე ბარათები, ჩაკეტილი მიმღები</span><span>ადამიანის დასტური და აუდიტის ჯაჭვი</span><i class="key">ხელს აწერს გადახდის მინდობილობას</i></div>
       <div class="link">MCP პროქსი</div>
       <div class="stack">
         <div class="box"><b>ელექტრონი</b><span>MCP სერვერი, ხელმოწერილი კალათა</span></div>
         <div class="box"><b>იაფი ტექნიკა</b><span>MCP სერვერი, ხელმოწერილი კალათა</span></div>
+        <div class="box"><b>სახლი მარკეტი</b><span>MCP სერვერი, სასურსათო</span></div>
       </div>
-      <div class="link">გადახდა + მინდობილობა</div>
-      <div class="box"><b>სატესტო ბანკი</b><span>TBC-ის API-ს ფორმის ლოკალური ემულატორი</span><span>Guard-ის ხელმოწერის გარეშე გადახდას არ იღებს</span><span>უარი, callback, თანხის დაბრუნება</span></div>
+      <div class="link">გადახდის მინდობილობა</div>
+      <div class="stack">
+        <div class="box"><b>სატესტო ბანკი</b><span>TBC-ის API-ს ფორმის ემულატორი</span><span>Guard-ის ხელმოწერის გარეშე გადახდას არ იღებს</span></div>
+        <div class="box"><b>Solana Devnet</b><span>tGEL, ლიმიტი SPL დელეგირებით</span><span>ესქროუ, NFT კუპონის წვა იმავე ტრანზაქციაში</span></div>
+      </div>
     </div>
     <ul class="facts">
       <li><b>Claude + tool calling</b>ნაბიჯებს მოდელი თავად გეგმავს</li>
       <li><b>MCP</b>მაღაზიები და Guard ოფიციალური SDK-ით</li>
       <li><b>AP2-ის იმიტაცია</b>Intent, Cart და Payment მინდობილობა, Ed25519</li>
-      <li><b>21 ტესტი</b>წესები, ფაიერვოლი და სრული გადახდის ციკლი</li>
+      <li><b>57 ტესტი, 45/45</b>სრული ციკლი ორივე არხზე; ფაიერვოლის შეტევები</li>
     </ul>
     <p class="closing">უფლებამოსილება ხელმოწერილი დოკუმენტია და არა პრომპტი.</p>
   </section>
