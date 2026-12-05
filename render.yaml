@@ -10,7 +10,7 @@ services:
     branch: main
     buildCommand: npm ci --omit=dev
     startCommand: node scripts/start.mjs
-    healthCheckPath: /login
+    healthCheckPath: /healthz
     envVars:
       - key: NODE_VERSION
         value: "22"

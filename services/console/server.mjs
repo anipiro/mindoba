@@ -867,6 +867,8 @@ export async function start() {
       res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'cross_site_request', message: 'Requests from other sites are not accepted' }));
       return;
     }
+    // Liveness for the host's health check: open without the access code, says nothing about the stack.
+    if (pathname === '/healthz') return void res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }).end('ok');
     if (pathname === '/login' && req.method === 'POST') return void login(req, res);
     if (codeRequired && !isLocal(req) && !hasSession(req)) {
       const wantsPage = req.method === 'GET' && !pathname.startsWith('/api/') && !pathname.startsWith('/svc/');
@@ -882,7 +884,7 @@ export async function start() {
   });
 
   await new Promise((resolve) => server.listen(PORTS.console, CONSOLE_HOST, resolve));
-  console.log(`[console] http://127.0.0.1:${PORTS.console}`);
+  console.log(`[console] http://${CONSOLE_HOST}:${PORTS.console}`);
   return server;
 }
 
