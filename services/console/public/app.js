@@ -121,8 +121,10 @@ function renderChrome() {
   $('#ledger').setAttribute('aria-label', L.ledgerLabel);
   $('#lang-switch').setAttribute('aria-label', L.langLabel);
   document.querySelectorAll('#lang-switch button').forEach((button) => button.setAttribute('aria-pressed', button.dataset.lang === lang));
-  $('#ask-title').textContent = L.askTitle;
-  $('#hero-kicker').textContent = L.heroKicker;
+  // Three short sentences in order: what you do, what you sign, what the agent does.
+  $('#ask-title').innerHTML = L.heroLines.map((line, i) => `<span class="hero-line"><span class="hero-step" aria-hidden="true">${i + 1}</span>${esc(line)}</span>`).join('');
+  $('#hero-sub').textContent = L.heroSub;
+  renderTryLine();
   $('#views').setAttribute('aria-label', L.viewsLabel);
   document.querySelectorAll('#views [data-view]').forEach((button) => {
     button.textContent = L.views[button.dataset.view];
@@ -2677,6 +2679,34 @@ function stampOn(el) {
   el.insertAdjacentHTML('beforeend', stampHtml());
   return new Promise((resolve) => setTimeout(resolve, stillMotion() ? 0 : 700));
 }
+/** One tap per kind of errand, right under the question, so the range of uses shows before any scrolling. */
+function renderTryLine() {
+  const box = $('#try-line');
+  if (!box) return;
+  box.innerHTML = `<span class="try-label">${L.tryLabel}</span>${Object.entries(L.tryChips)
+    .filter(([id]) => PRESETS[id])
+    .map(([id, label]) => `<button type="button" class="try-chip" data-try="${id}">${esc(label)}</button>`)
+    .join('')}`;
+  box.querySelectorAll('[data-try]').forEach((button) => button.addEventListener('click', () => applyPreset(button.dataset.try)));
+}
+
+/** The second paper on the desk: what the agent did with the mandate above it. Arrives after the stamp. */
+function renderHeroReceipt(show) {
+  const box = $('#hero-receipt');
+  if (!box) return;
+  const r = L.heroReceipt;
+  box.innerHTML = `<p class="receipt-title">${r.title}</p>
+    <dl class="receipt-rows">
+      <div><dt>${r.shops}</dt><dd>3</dd></div>
+      <div><dt>${r.offers}</dt><dd>11</dd></div>
+      <div><dt>${r.picked}</dt><dd>${r.item}</dd></div>
+      <div><dt>${r.coupon}</dt><dd>−15%</dd></div>
+      <div class="receipt-total"><dt>${r.paid}</dt><dd>131.65 ₾</dd></div>
+    </dl>
+    <p class="receipt-under">${r.under}</p>`;
+  if (show) box.classList.add('is-in');
+}
+
 function renderHeroCard() {
   const box = $('#hero-card');
   if (!box) return;
@@ -2691,7 +2721,9 @@ function renderHeroCard() {
     </dl>
     <figcaption id="hero-card-cap">${c.caption}</figcaption>`;
   // One orchestrated moment on the page: the stamp lands shortly after load.
-  setTimeout(() => stampOn(box), stillMotion() ? 0 : 900);
+  const receiptShown = $('#hero-receipt')?.classList.contains('is-in');
+  renderHeroReceipt(receiptShown);
+  setTimeout(() => stampOn(box).then(() => setTimeout(() => renderHeroReceipt(true), stillMotion() ? 0 : 250)), stillMotion() ? 0 : 900);
 }
 renderHeroCard();
 $('#lang-switch')?.addEventListener('click', () => setTimeout(renderHeroCard, 0));

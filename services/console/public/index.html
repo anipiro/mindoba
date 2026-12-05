@@ -43,19 +43,23 @@
   <main class="home" id="home">
     <section class="hero" aria-labelledby="ask-title">
       <div class="hero-inner">
-        <p class="hero-kicker" id="hero-kicker"></p>
-        <h1 id="ask-title"></h1>
+        <h1 id="ask-title" class="hero-title"></h1>
+        <p class="hero-sub" id="hero-sub"></p>
         <form class="ask-line" id="ask-form">
           <label class="visually-hidden" for="ask-text" id="ask-label"></label>
           <input id="ask-text" type="text" autocomplete="off" maxlength="200">
-          <button class="mic" type="button" id="ask-mic" hidden><span class="mic-icon" aria-hidden="true"></span></button>
+          <button class="mic" type="button" id="ask-mic" hidden><svg class="mic-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5M8.5 21.5h7"/></svg></button>
           <button class="btn btn-hero" type="submit" id="ask-go"></button>
         </form>
+        <div class="try-line" id="try-line"></div>
         <p class="voice-live" id="voice-live" aria-live="polite" hidden></p>
         <p class="ask-status" id="ask-status"></p>
         <p class="live-line" id="live-line" hidden></p>
         <p class="tour-open-line"><button type="button" class="tour-open" id="tour-open"><span class="tour-play" aria-hidden="true"></span><span id="tour-open-label"></span></button></p>
-        <figure class="hero-card" id="hero-card" aria-labelledby="hero-card-cap"></figure>
+        <div class="hero-desk" id="hero-desk">
+          <figure class="hero-card" id="hero-card" aria-labelledby="hero-card-cap"></figure>
+          <div class="hero-receipt" id="hero-receipt" aria-live="off"></div>
+        </div>
       </div>
     </section>
     <div class="home-body">
@@ -87,7 +91,7 @@
       <form class="composer" id="composer">
         <label class="visually-hidden" for="message" id="message-label"></label>
         <textarea id="message" rows="2" disabled></textarea>
-        <button class="mic mic-small" type="button" id="talk-mic" hidden><span class="mic-icon" aria-hidden="true"></span></button>
+        <button class="mic mic-small" type="button" id="talk-mic" hidden><svg class="mic-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5M8.5 21.5h7"/></svg></button>
         <button type="submit" id="send" disabled></button>
       </form>
     </section>

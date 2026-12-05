@@ -1758,3 +1758,78 @@ html[data-theme='dark'] .photo-check-doubtful { background: #2e1c18; }
   --pom: var(--l-refuse); --pom-deep: var(--l-refuse);
 }
 .draft-watch summary label, .side-title .icon, .watch-meter span:first-child { color: var(--l-seal); }
+
+/* ======================================================================
+   Hero, second pass: three numbered sentences say what Mindoba does,
+   errand chips show the range, and a desk on the right holds the two
+   papers of every purchase: the signed limit and what the agent did.
+   ====================================================================== */
+.hero { padding: 64px 32px 72px; }
+.hero-inner { column-gap: 72px; padding-left: 44px; }
+.hero-title { font: 800 clamp(38px, 4.7vw, 66px)/1.04 var(--display); letter-spacing: -0.03em; margin: 0 0 22px; }
+:lang(ka) .hero-title { font-size: clamp(32px, 3.9vw, 54px); line-height: 1.16; letter-spacing: -0.005em; }
+.hero-line { display: block; position: relative; }
+.hero-line + .hero-line { margin-top: 0.06em; }
+.hero-step {
+  position: absolute; left: -44px; top: 0.42em; width: 28px; height: 28px; border-radius: 50%; box-sizing: border-box;
+  border: 1.5px solid var(--l-seal); color: var(--l-seal); font: 700 14px/25px var(--sans); text-align: center; letter-spacing: 0;
+}
+.hero-line:last-child .hero-step { background: var(--l-seal); color: var(--l-paper); }
+.hero-sub { font-size: 18px; line-height: 1.55; color: var(--l-soft); max-width: 46ch; margin: 0 0 26px; }
+.try-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0 4px; }
+.try-label { font-size: 14px; color: var(--l-soft); margin-right: 2px; }
+.try-chip {
+  font: 500 14px/1 var(--sans); color: var(--l-ink); background: var(--l-paper); border: 1px solid var(--l-rule); border-radius: 7px;
+  padding: 9px 12px; cursor: pointer; transition: border-color 120ms, color 120ms;
+}
+.try-chip:hover { border-color: var(--l-seal); color: var(--l-seal); }
+.try-chip:focus-visible { outline: 2px solid var(--l-seal); outline-offset: 2px; }
+
+/* The desk: a ruled green sheet the two papers lie on */
+.hero-desk {
+  grid-column: 2; grid-row: 1 / span 12; align-self: start; position: relative; border-radius: 18px; padding: 52px 34px 40px;
+  background-color: var(--l-wash);
+  background-image: repeating-linear-gradient(0deg, transparent 0 31px, color-mix(in srgb, var(--l-seal) 9%, transparent) 31px 32px);
+}
+.hero-desk .hero-card { grid-column: auto; grid-row: auto; margin: 0; max-width: none; transform: rotate(-1.4deg); background: var(--l-paper); }
+.hero-receipt {
+  position: relative; width: min(300px, 82%); margin: -18px 6px 0 auto; padding: 22px 20px 16px; box-sizing: border-box; background: var(--l-paper);
+  transform: rotate(1.8deg) translateY(18px); opacity: 0; transition: opacity 420ms ease, transform 520ms cubic-bezier(.2, .8, .2, 1);
+  box-shadow: 0 26px 40px -30px rgba(23, 32, 28, 0.55);
+  -webkit-mask: radial-gradient(circle 5px at 7px 0, transparent 98%, #000 100%) 0 0 / 14px 100% repeat-x;
+  mask: radial-gradient(circle 5px at 7px 0, transparent 98%, #000 100%) 0 0 / 14px 100% repeat-x;
+}
+.hero-receipt.is-in { opacity: 1; transform: rotate(1.8deg) translateY(0); }
+.receipt-title { margin: 0 0 10px; font-weight: 700; font-size: 14.5px; }
+.receipt-rows { margin: 0; display: grid; gap: 6px; font-size: 13.5px; }
+.receipt-rows div { display: flex; justify-content: space-between; gap: 12px; }
+.receipt-rows dt { color: var(--l-soft); }
+.receipt-rows dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.receipt-total { border-top: 1px dashed var(--l-rule); padding-top: 8px; margin-top: 4px; font-weight: 700; font-size: 15px; }
+.receipt-total dt { color: var(--l-ink); }
+.receipt-under { margin: 12px 0 0; display: inline-block; background: var(--l-seal); color: var(--l-paper); font-weight: 600; font-size: 13.5px; padding: 5px 10px; border-radius: 5px; }
+
+/* Microphone */
+.mic { display: inline-grid; place-items: center; }
+.mic-svg { display: block; }
+
+@media (max-width: 900px) {
+  .hero-inner { padding-left: 0; }
+  .hero-step { position: static; display: inline-block; vertical-align: 0.3em; margin-right: 10px; width: 24px; height: 24px; font-size: 12.5px; line-height: 21px; }
+  .hero-desk { grid-column: 1; grid-row: auto; margin-top: 36px; padding: 44px 18px 28px; }
+  .hero-receipt { width: 88%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero-receipt { transition: none; }
+}
+.hero .hero-title { font: 800 clamp(34px, 3.7vw, 54px)/1.06 var(--display); letter-spacing: -0.03em; margin: 0 0 20px; }
+:lang(ka) .hero .hero-title { font-size: clamp(28px, 3vw, 44px); line-height: 1.2; letter-spacing: 0; }
+@media (min-width: 901px) { .hero-inner { grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr); } }
+@media (max-width: 900px) { .hero { padding: 36px 20px 40px; } .hero-sub { font-size: 16.5px; } .try-chip { padding: 8px 10px; } }
+.hero { padding-top: 56px; }
+.hero-receipt, .hero-receipt dd, .hero-receipt dt { font-family: var(--sans); }
+.hero-desk .hero-card-terms { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 10px; }
+.hero-desk .hero-card-terms div + div { border-left: 0; padding-left: 0; }
+.hero-desk .hero-card-terms div:nth-child(even) { border-left: 1px solid var(--l-rule); padding-left: 14px; }
+.hero-desk .hero-card-head { padding-right: 84px; }
+:lang(ka) .seal b { font-size: 9.5px; letter-spacing: -0.02em; }
