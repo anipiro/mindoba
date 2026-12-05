@@ -39,8 +39,15 @@ function joinedShops() {
 /** Merchant ids double as their sandbox bank client ids. Two tech shops and one grocery shop, plus any that joined. */
 export const MERCHANTS = [...BUILT_IN, ...joinedShops()];
 
+/**
+ * Hosted (Render and similar): MINDOBA_PUBLIC=1 puts the console on the host's PORT and on every interface.
+ * The other services stay on 127.0.0.1 inside the container, so only the console is reachable from outside.
+ */
+export const PUBLIC = process.env.MINDOBA_PUBLIC === '1';
+export const CONSOLE_HOST = PUBLIC ? '0.0.0.0' : '127.0.0.1';
+
 export const PORTS = {
-  console: BASE,
+  console: PUBLIC && process.env.PORT ? Number(process.env.PORT) : BASE,
   eleqtroni: BASE + 101,
   'iafi-teqnika': BASE + 102,
   'sakhli-market': BASE + 103,

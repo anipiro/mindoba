@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>მინდობა</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&family=Noto+Sans+Georgian:wght@400;500;600;700&family=Noto+Sans:wght@400;500;600;700&family=Noto+Serif+Georgian:wght@500;700&family=Noto+Serif:wght@500;700&display=swap" rel="stylesheet">
@@ -13,7 +14,7 @@
 <body>
   <header class="topbar">
     <a class="brand" href="/" id="home-link">
-      <span class="brand-mark" aria-hidden="true">მ</span>
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="34" height="34"><rect width="32" height="32" rx="9" fill="currentColor"/><path class="brand-stroke" d="M8.6 23V15.2c0-3.6 5.4-3.6 5.4 0V23m0-7.8c0-3.6 5.4-3.6 5.4 0v5.6c0 1.9 1.9 2.6 3.2 1.4l1.9-2" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
       <span class="brand-text"><b id="brand-name">მინდობა</b><span id="tagline"></span></span>
     </a>
     <nav class="views" id="views" aria-label="Views">
@@ -54,6 +55,7 @@
         <p class="ask-status" id="ask-status"></p>
         <p class="live-line" id="live-line" hidden></p>
         <p class="tour-open-line"><button type="button" class="tour-open" id="tour-open"><span class="tour-play" aria-hidden="true"></span><span id="tour-open-label"></span></button></p>
+        <figure class="hero-card" id="hero-card" aria-labelledby="hero-card-cap"></figure>
       </div>
     </section>
     <div class="home-body">
@@ -108,6 +110,8 @@
       <div role="tabpanel" id="panel-lab" aria-labelledby="tab-lab" hidden></div>
     </section>
   </main>
+
+  <footer class="site-foot" id="site-foot"></footer>
 
   <dialog class="drawer" id="wallet" aria-labelledby="wallet-title">
     <div class="drawer-head">

@@ -484,6 +484,7 @@ function showView(view) {
   document.querySelectorAll('#views [data-view]').forEach((button) => button.toggleAttribute('aria-current', button.dataset.view === view));
   if (view === 'dash') renderDash();
   if (view === 'home') renderHome();
+  renderFooter();
   scrollTo({ top: 0 });
   refresh();
 }
@@ -493,6 +494,7 @@ function enterApp() {
   $('#home').hidden = true;
   $('#dash').hidden = true;
   $('#app').hidden = false;
+  $('#site-foot').hidden = true;
   $('#message').disabled = false;
   $('#send').disabled = false;
   renderChrome();
@@ -1698,6 +1700,7 @@ async function signDraft(event) {
     }
     // The user's usual payment rail is remembered for the next draft.
     if (body.payment_rail !== state.prefs.default_rail) api('/api/prefs', { default_rail: body.payment_rail }).then((prefs) => (state.prefs = prefs)).catch(() => {});
+    await stampOn($('#draft'));
     await startMandate(body, state.draftText);
   } catch (error) {
     state.draftNote = L.signFailed(error.message);
@@ -1732,8 +1735,29 @@ function renderOffers() {
     box.innerHTML = '';
     return;
   }
-  box.innerHTML = `<div class="strip-head"><h2 id="offers-title">${L.offersTitle}</h2><p>${L.offersHint}</p></div>
-    <ul class="offer-list">${state.offers.map(offerCard).join('')}</ul>`;
+  const html = `<div class="strip-head"><h2 id="offers-title">${L.offersTitle}</h2><p>${L.offersHint}</p>
+      <div class="rail-nav"><button type="button" class="rail-btn" data-rail="-1" aria-label="${esc(L.railPrev)}">‹</button><button type="button" class="rail-btn" data-rail="1" aria-label="${esc(L.railNext)}">›</button></div></div>
+    <div class="offer-rail"><ul class="offer-list">${state.offers.map(offerCard).join('')}</ul></div>`;
+  // Redraw only on change, so the poll does not throw the row back to its start.
+  if (box.dataset.html === html) return;
+  box.dataset.html = html;
+  box.innerHTML = html;
+  const list = box.querySelector('.offer-list');
+  const rail = box.querySelector('.offer-rail');
+  const edges = () => {
+    const max = list.scrollWidth - list.clientWidth;
+    rail.classList.toggle('can-left', list.scrollLeft > 4);
+    rail.classList.toggle('can-right', list.scrollLeft < max - 4);
+    box.querySelector('[data-rail="-1"]').disabled = list.scrollLeft <= 4;
+    box.querySelector('[data-rail="1"]').disabled = list.scrollLeft >= max - 4;
+    box.querySelector('.rail-nav').hidden = max <= 4;
+  };
+  list.addEventListener('scroll', edges, { passive: true });
+  addEventListener('resize', edges);
+  requestAnimationFrame(edges);
+  box.querySelectorAll('[data-rail]').forEach((button) =>
+    button.addEventListener('click', () => list.scrollBy({ left: Number(button.dataset.rail) * list.clientWidth * 0.8, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })),
+  );
   box.querySelectorAll('[data-ask]').forEach((button) =>
     button.addEventListener('click', () => {
       const text = L.buyThis(button.dataset.ask, Math.ceil(Number(button.dataset.price) * 1.1));
@@ -2594,3 +2618,68 @@ function renderPhone() {
   );
 }
 setInterval(renderPhone, 1500);
+
+// ---------- Footer: what was built for, how it is tested, today's rate ----------
+const PARTNERS = ['TBC', 'University of Georgia', 'Quissly', 'Cellfie Mobile', 'Solana', 'Superteam Georgia'];
+let rate = null;
+api('/api/rate').then((r) => { rate = r; renderFooter(); }).catch(() => {});
+function renderFooter() {
+  const box = $('#site-foot');
+  if (!box) return;
+  box.hidden = state.view === 'app';
+  if (box.hidden) return;
+  const r = state.stats?.firewall?.redteam;
+  const rateLine = rate
+    ? L.footRate(Number(rate.usd_gel).toFixed(4), L.footRateSource[rate.source] || rate.source, rate.date ? new Date(rate.date).toLocaleDateString(lang === 'en' ? 'en-GB' : 'ka-GE', { day: 'numeric', month: 'short' }) : '')
+    : '';
+  const html = `<div class="foot-inner">
+      <div class="foot-brand">
+        <img src="/logo.svg" width="28" height="28" alt="">
+        <div><b>${lang === 'en' ? 'Mindoba' : 'მინდობა'}</b><p>${esc(L.tagline)}</p></div>
+      </div>
+      <dl class="foot-facts">
+        <div><dt>${L.footTests}</dt><dd>${L.footTestsValue(r ? `${r.blocked}/${r.attacks}` : '45/45', r ? `${r.false_positives}/${r.benign}` : '0/27')}</dd></div>
+        <div><dt>${L.footRateLabel}</dt><dd>${esc(rateLine || '…')}</dd></div>
+        <div><dt>${L.footMoney}</dt><dd>${L.footMoneyValue}</dd></div>
+      </dl>
+      <div class="foot-partners">
+        <p>${L.footBuilt}</p>
+        <ul>${PARTNERS.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>
+        <a href="https://github.com/anipiro/mindoba" target="_blank" rel="noopener">${L.footCode}</a>
+      </div>
+    </div>`;
+  if (box.dataset.html === html) return;
+  box.dataset.html = html;
+  box.innerHTML = html;
+}
+setInterval(renderFooter, 3000);
+
+// ---------- The signature stamp: on the sample mandate in the hero, and on the draft when you sign ----------
+const stillMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const stampHtml = () => `<span class="seal" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><b>${L.stampSigned}</b><small>Ed25519</small></span>`;
+/** Lands the stamp on an element and resolves once it has landed (at once with reduced motion). */
+function stampOn(el) {
+  if (!el) return Promise.resolve();
+  el.querySelector(':scope > .seal')?.remove();
+  el.classList.add('has-seal');
+  el.insertAdjacentHTML('beforeend', stampHtml());
+  return new Promise((resolve) => setTimeout(resolve, stillMotion() ? 0 : 700));
+}
+function renderHeroCard() {
+  const box = $('#hero-card');
+  if (!box) return;
+  const c = L.heroCard;
+  box.innerHTML = `<div class="hero-card-head"><span class="hero-card-kind">${c.kind}</span><span class="hero-card-id">im_7f3a…c21</span></div>
+    <p class="hero-card-intent">${c.intent}</p>
+    <dl class="hero-card-terms">
+      <div><dt>${c.limit}</dt><dd>200 ₾</dd></div>
+      <div><dt>${c.alone}</dt><dd>150 ₾</dd></div>
+      <div><dt>${c.shops}</dt><dd>2</dd></div>
+      <div><dt>${c.until}</dt><dd>${c.days}</dd></div>
+    </dl>
+    <figcaption id="hero-card-cap">${c.caption}</figcaption>`;
+  // One orchestrated moment on the page: the stamp lands shortly after load.
+  setTimeout(() => stampOn(box), stillMotion() ? 0 : 900);
+}
+renderHeroCard();
+$('#lang-switch')?.addEventListener('click', () => setTimeout(renderHeroCard, 0));

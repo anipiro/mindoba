@@ -1500,3 +1500,88 @@ html[data-theme='dark'] .slip input { border-color: #6b5220; }
 .case-student { --tone: var(--q-green); --wash: var(--q-green-wash); }
 html[data-theme='dark'] .topbar { background: rgba(18, 20, 24, 0.92); border-bottom-color: var(--q-line); }
 html[data-theme='dark'] .topbar .brand-mark { color: #0c1f18; }
+
+/* Logo: an "m" whose last stroke is a check, the mandate approved. The square takes the theme green. */
+.topbar .brand-mark { width: 34px; height: 34px; padding: 0; background: none; box-shadow: none; color: var(--q-green); display: block; }
+.topbar .brand-mark svg { display: block; }
+.brand-stroke { stroke: #fff; }
+html[data-theme='dark'] .brand-stroke { stroke: #0c1f18; }
+.brand-mark .brand-stroke { stroke-dasharray: 64; stroke-dashoffset: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .topbar .brand-mark .brand-stroke { animation: brand-draw 900ms 200ms cubic-bezier(.6, 0, .2, 1) both; }
+}
+@keyframes brand-draw { from { stroke-dashoffset: 64; } }
+
+/* Footer: quiet, three facts and the hackathon partners as plain text. */
+.site-foot { margin-top: 72px; border-top: 1px solid var(--q-line); background: var(--q-wash); font-family: var(--sans); }
+.foot-inner { width: min(1080px, 100% - 48px); margin: 0 auto; padding: 36px 0 44px; display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.4fr) minmax(0, 1.1fr); gap: 32px 48px; align-items: start; }
+.foot-brand { display: flex; gap: 12px; align-items: flex-start; }
+.foot-brand img { flex: none; border-radius: 8px; }
+.foot-brand b { font-weight: 700; font-size: 16px; }
+.foot-brand p, .foot-partners p { margin: 4px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--q-soft); }
+.foot-facts { margin: 0; display: grid; gap: 12px; }
+.foot-facts div { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 12px; font-size: 13.5px; line-height: 1.45; }
+.foot-facts dt { color: var(--q-soft); }
+.foot-facts dd { margin: 0; color: var(--q-ink); }
+.foot-partners ul { list-style: none; margin: 10px 0 14px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.foot-partners li { font-size: 12.5px; font-weight: 500; padding: 4px 10px; border: 1px solid var(--q-line); border-radius: 999px; background: var(--surface, #fff); color: var(--q-ink); }
+.foot-partners a { font-size: 13.5px; font-weight: 500; color: var(--q-green); }
+@media (max-width: 900px) { .foot-inner { grid-template-columns: minmax(0, 1fr); } }
+
+/* Offers row: snap scrolling, a fade on the side that has more, and arrow buttons beside the heading. */
+.strip-head { position: relative; }
+.rail-nav { margin-left: auto; display: flex; gap: 6px; align-self: center; }
+.rail-btn { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--q-line); background: var(--surface, #fff); color: var(--q-ink); font: 500 20px/1 var(--sans); display: grid; place-items: center; padding: 0 0 2px; cursor: pointer; transition: border-color 140ms, background 140ms; }
+.rail-btn:hover:not(:disabled) { border-color: var(--q-green); color: var(--q-green); }
+.rail-btn:focus-visible { outline: 2px solid var(--q-green); outline-offset: 2px; }
+.rail-btn:disabled { opacity: .35; cursor: default; }
+.offer-rail { position: relative; }
+.offer-rail::before, .offer-rail::after { content: ''; position: absolute; top: 0; bottom: 10px; width: 56px; pointer-events: none; opacity: 0; transition: opacity 180ms; z-index: 1; }
+.offer-rail::before { left: 0; background: linear-gradient(90deg, var(--q-page, #fff), transparent); }
+.offer-rail::after { right: 0; background: linear-gradient(270deg, var(--q-page, #fff), transparent); }
+.offer-rail.can-left::before, .offer-rail.can-right::after { opacity: 1; }
+.offer-list { scroll-snap-type: x mandatory; scroll-padding: 0 2px; scrollbar-width: none; overscroll-behavior-x: contain; }
+.offer-list::-webkit-scrollbar { display: none; }
+.offer-list > li { scroll-snap-align: start; }
+html[data-theme='dark'] { --q-page: #121418; }
+
+/* Hero: a sample mandate, the page's one memorable thing. A ticket with a green edge; the stamp lands once. */
+.hero-card { position: relative; box-sizing: border-box; width: min(460px, 100%); margin: 34px auto 0; padding: 18px 22px 16px 26px; text-align: left;
+  background: var(--surface, #fff); border: 1px solid var(--q-line); border-radius: 18px; transform: rotate(-1.2deg);
+  box-shadow: 0 1px 0 rgba(27, 30, 36, 0.04), 0 22px 40px -28px rgba(15, 77, 57, 0.45); font-family: var(--sans); }
+.hero-card::before { content: ''; position: absolute; left: 0; top: 14px; bottom: 14px; width: 4px; border-radius: 0 4px 4px 0; background: var(--q-green); }
+.hero-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.hero-card-kind { font-size: 12.5px; font-weight: 500; color: var(--q-green); }
+.hero-card-id { font: 12px ui-monospace, Consolas, monospace; color: var(--q-soft); }
+.hero-card-intent { margin: 4px 0 12px; font-size: 18px; font-weight: 500; color: var(--q-ink); }
+.hero-card-terms { margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px dashed var(--q-line); padding-top: 12px; }
+.hero-card-terms div + div { border-left: 1px solid var(--q-line); padding-left: 12px; }
+.hero-card-terms dt { font-size: 12px; color: var(--q-soft); }
+.hero-card-terms dd { margin: 2px 0 0; font-size: 19px; font-weight: 500; color: var(--q-ink); font-variant-numeric: tabular-nums; }
+.hero-card figcaption { margin-top: 12px; font-size: 13px; line-height: 1.5; color: var(--q-soft); max-width: 34em; }
+
+.seal { position: absolute; top: -22px; right: -20px; z-index: 2; width: 96px; height: 96px; box-sizing: border-box; border-radius: 50%;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; color: var(--q-green);
+  border: 2.5px solid currentColor; box-shadow: inset 0 0 0 4px var(--surface, #fff), inset 0 0 0 5.5px currentColor;
+  background: color-mix(in srgb, var(--surface, #fff) 88%, transparent); transform: rotate(-14deg); pointer-events: none; }
+.seal b { font-size: 12.5px; font-weight: 700; line-height: 1.1; }
+.seal small { font-size: 10px; font-weight: 500; opacity: .8; }
+@media (prefers-reduced-motion: no-preference) {
+  .seal { animation: seal-land 520ms cubic-bezier(.2, .9, .3, 1.25) both; }
+  .has-seal.hero-card { animation: card-press 520ms ease-out both; }
+}
+@keyframes seal-land { 0% { opacity: 0; transform: scale(1.9) rotate(-2deg); } 70% { opacity: 1; } 100% { opacity: 1; transform: scale(1) rotate(-14deg); } }
+@keyframes card-press { 0%, 55% { transform: rotate(-1.2deg); } 70% { transform: rotate(-1.2deg) translateY(3px) scale(.995); } 100% { transform: rotate(-1.2deg); } }
+#draft { position: relative; }
+#draft > .seal { top: 18px; right: 22px; }
+@media (max-width: 640px) {
+  .hero-card { transform: none; }
+  .hero-card-terms { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 10px; }
+  .hero-card-terms div:nth-child(3) { border-left: 0; padding-left: 0; }
+  .seal { width: 80px; height: 80px; top: -18px; right: -6px; }
+}
+.hero-card-head { justify-content: flex-start; padding-right: 72px; }
+.seal { background: var(--surface, #fff); }
+.seal { width: 108px; height: 108px; top: -28px; right: -26px; }
+.seal b { font-size: 11px; letter-spacing: -0.01em; max-width: 86px; text-align: center; }
+html[data-theme='dark'] .topbar .brand-mark { color: var(--q-green); }

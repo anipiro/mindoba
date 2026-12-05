@@ -1,0 +1,34 @@
+# Render blueprint: the whole stack in one web service. Only the console is public (MINDOBA_PUBLIC=1 puts it
+# on Render's PORT); the bank, shops, Guard and agent listen on 127.0.0.1 inside the container.
+# Keys and the journal live on the container's disk and are new after each deploy.
+services:
+  - type: web
+    name: mindoba
+    runtime: node
+    plan: free
+    region: frankfurt
+    branch: main
+    buildCommand: npm ci --omit=dev
+    startCommand: node scripts/start.mjs
+    healthCheckPath: /login
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: MINDOBA_PUBLIC
+        value: "1"
+      # All services in one Node process: about 90 MB instead of about 500 MB for seven processes.
+      - key: MINDOBA_ONE_PROCESS
+        value: "1"
+      # The model needs a paid API key; without one the console runs in guided mode.
+      - key: AGENT_BACKEND
+        value: guide
+      # "off" lets anyone with the link in. To require a code, delete this and set MINDOBA_ACCESS_CODE.
+      - key: ACCESS_CODE
+        value: "off"
+      - key: MINDOBA_ACCESS_CODE
+        sync: false
+      # Optional secrets: the same Devnet test wallets and tGEL mint as the local copy (base64 JSON).
+      - key: MINDOBA_SOLANA_WALLETS
+        sync: false
+      - key: MINDOBA_SOLANA_TOKEN
+        sync: false

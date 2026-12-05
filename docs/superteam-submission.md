@@ -49,6 +49,8 @@ Payments are in **tGEL**, our SPL test stablecoin on Devnet (6 decimals, 1 tGEL 
 - **Coupon replay:** a burned coupon is refused before a cart is built, and its NFT cannot be burned twice.
 - **Payment replay:** a replayed Payment Mandate or transaction is refused by the shop.
 - **Soft limit:** over the soft limit the agent stops until the user signs an approval.
+- **Approval on the phone:** the approval can be answered from a sandbox phone as a text message (simulated). The production path is TBC's Identity Assurance CIBA flow: the request is pushed to the customer's bank app, and the bank-confirmed decision is recorded next to the Guard's signed approval.
+- **Live rate:** USDC and USDG quotes use the official USD rate from TBC's Exchange Rates API (with a key) or the National Bank of Georgia's feed, fixed for the run so quote and check agree.
 - **Failed payment:** an empty wallet or a failed transaction spends nothing, and the agent explains what happened.
 - **Defect:** a damaged order is refunded from escrow after the agent inspects the photo.
 

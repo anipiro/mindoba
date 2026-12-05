@@ -13,13 +13,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { PORTS, MERCHANTS, DATA_DIR, url } from '../../shared/config.mjs';
+import { PORTS, MERCHANTS, DATA_DIR, url, CONSOLE_HOST } from '../../shared/config.mjs';
 import { createApp, HttpError, call, readBody, INTERNAL_HEADER } from '../../shared/http.mjs';
 import { sign, sha256, loadPrivateKey, loadInternalToken, newId } from '../../shared/crypto.mjs';
 import { loadWallet, walletAddresses, approveDelegate, revokeDelegate, readDelegation, mandateAnchorMemo, gelToUnits, DELEGATED, formatUnits, approveCouponNft, explorerTx } from '../../shared/solana.mjs';
 import { railAmountOf } from '../../shared/perks.mjs';
 import { draftMandate, searchWords, matchScore } from '../../shared/draft.mjs';
 import QRCode from 'qrcode';
+import { currentRate } from '../../shared/rate.mjs';
 
 const firstLine = (error) => String(error?.message || error).split(/\r?\n/)[0];
 
@@ -75,7 +76,8 @@ export async function start() {
   if (!fs.existsSync(codeFile)) {
     fs.writeFileSync(codeFile, Array.from(crypto.randomBytes(8), (byte) => CODE_ALPHABET[byte % CODE_ALPHABET.length]).join(''));
   }
-  const accessCode = fs.readFileSync(codeFile, 'utf8').trim();
+  // Hosted copies have no readable disk: MINDOBA_ACCESS_CODE (a secret in the host's settings) sets the code instead.
+  const accessCode = String(process.env.MINDOBA_ACCESS_CODE || '').trim().toUpperCase() || fs.readFileSync(codeFile, 'utf8').trim();
   // ACCESS_CODE=off opens the console to anyone with the link (for example judges on a public tunnel).
   const codeRequired = String(process.env.ACCESS_CODE || '').trim().toLowerCase() !== 'off';
   if (!codeRequired) console.log('[console] ACCESS_CODE=off: visitors through a public link are let in without the access code');
@@ -252,6 +254,8 @@ export async function start() {
 
   // ---- Preferences: favourite shops and the usual payment rail ----
   app.get('/api/prefs', () => readPrefs());
+  // The USD rate of this run (TBC Exchange Rates API, NBG, or fixed), shown in the footer.
+  app.get('/api/rate', () => currentRate());
   app.post('/api/prefs', (req) => {
     const prefs = readPrefs();
     if (Array.isArray(req.body.favorites)) prefs.favorites = [...new Set(req.body.favorites.filter((id) => MERCHANTS.includes(id)))];
@@ -726,7 +730,7 @@ export async function start() {
         .note { color: #5c6270; font-size: 13px; margin-top: 16px; }
         @media print { body { background: #fff; } main { border: 0; margin: 0 auto; } .get { display: none; } }
       </style></head><body><main>
-      <div class="brand"><i>მ</i>${en ? 'Mindoba' : 'მინდობა'}</div>
+      <div class="brand"><img src="/logo.svg" width="30" height="30" alt="">${en ? 'Mindoba' : 'მინდობა'}</div>
       <h1>${t.title}</h1>
       <p class="meta">${esc(receipt.order_id)}${esc(stamp)}</p>
       <table>
@@ -877,7 +881,7 @@ export async function start() {
     return serveStatic(req, res, pathname);
   });
 
-  await new Promise((resolve) => server.listen(PORTS.console, '127.0.0.1', resolve));
+  await new Promise((resolve) => server.listen(PORTS.console, CONSOLE_HOST, resolve));
   console.log(`[console] http://127.0.0.1:${PORTS.console}`);
   return server;
 }

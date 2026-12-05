@@ -10,6 +10,7 @@ import path from 'node:path';
 process.env.PORT_BASE = '5500'; // keeps every port off fetch's blocked list (6000 is on it)
 process.env.MINDOBA_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'mindoba-e2e-'));
 process.env.APPROVAL_TIMEOUT_MS = '4000';
+process.env.MINDOBA_RATE = 'fixed'; // no network for the exchange rate
 process.env.SOLANA_RPC_URL = 'mock'; // a file-backed ledger with the Devnet interface: no network, no test funds
 delete process.env.SOLANA_USDC_MINT;
 process.env.ACCESS_CODE = 'on'; // the suite checks the access-code gate, whatever the local .env says

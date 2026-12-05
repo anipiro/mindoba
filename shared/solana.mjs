@@ -128,6 +128,15 @@ const walletFile = (name) => path.join(KEYS_DIR, `solana-${name}.json`);
 /** Creates a Devnet wallet for each party that has none. The files stay in data/keys, outside git. */
 export function ensureWallets(names) {
   fs.mkdirSync(KEYS_DIR, { recursive: true });
+  // A hosted copy starts with an empty disk. MINDOBA_SOLANA_WALLETS (a secret: base64 of {"user": [..64 bytes..], ...})
+  // brings the same Devnet test wallets, and MINDOBA_SOLANA_TOKEN (base64 of solana-token.json) the same tGEL mint.
+  // Test funds only; the RPC check still refuses anything but Devnet.
+  const imported = process.env.MINDOBA_SOLANA_WALLETS ? JSON.parse(Buffer.from(process.env.MINDOBA_SOLANA_WALLETS, 'base64').toString('utf8')) : {};
+  for (const [name, secret] of Object.entries(imported)) {
+    if (!fs.existsSync(walletFile(name))) fs.writeFileSync(walletFile(name), JSON.stringify(secret));
+  }
+  const tokenFile = path.join(KEYS_DIR, 'solana-token.json');
+  if (process.env.MINDOBA_SOLANA_TOKEN && !fs.existsSync(tokenFile)) fs.writeFileSync(tokenFile, Buffer.from(process.env.MINDOBA_SOLANA_TOKEN, 'base64').toString('utf8'));
   const addresses = {};
   for (const name of names) {
     if (!fs.existsSync(walletFile(name))) {

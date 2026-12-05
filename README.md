@@ -149,9 +149,15 @@ Each shop card carries a badge from what the Guard and the shop recorded: "Listi
 
 When a purchase needs the user, a sandbox phone appears in the corner, on any page: the request arrives as a text message ("Your agent wants to pay 305.15 ₾ at <shop>, with the reason. Reply YES to approve or NO to refuse"). Tapping YES or NO sends the same signed decision as the approval slip, with the note "By SMS (sandbox phone)". It is labelled as simulated: no message leaves the page. The production path is an operator SMS gateway (a sponsor like Cellfie Mobile) that delivers the text and posts the reply to the same approval endpoint.
 
+**Production path: TBC's phone confirmation.** TBC documents Open Finance Identity Assurance with a CIBA flow (Client-Initiated Backchannel Authentication, OpenID): the service asks the bank to confirm a user, the bank pushes the request to that customer's TBC app, and the customer approves or declines there, without being redirected anywhere ([overview](https://developers.tbcbank.ge/docs/identity-assurance-overview), [CIBA flow](https://developers.tbcbank.ge/docs/identity-assurance-ciba-flow), with a test environment). That is the shape of a Mindoba approval: the Guard would start a CIBA request whose binding message is the cart ("305.15 ₾ at Elektroni, over your 300 ₾ limit"), the user confirms in the bank app they already trust, and the Guard records the bank-confirmed decision next to its own signed approval. The sandbox phone stands in for that today; it is not wired to TBC, because it needs a registered TBC developer app.
+
 ### Student allowance
 
 A sixth case: a parent signs 150 ₾ for a month (30 days) for groceries and study supplies across three shops, with 25 ₾ per purchase allowed without asking. Anything bigger goes to the parent, which is where the text-message approval fits.
+
+### Live dollar rate
+
+USDC and USDG quotes on the Solana rail need a GEL to USD rate. At start the launcher asks TBC Bank's Exchange Rates API for the official National Bank rate (`GET /v1/exchange-rates/nbg?currency=USD` on `test-api.tbcbank.ge`, with the `apikey` header) when `TBC_API_KEY` is set, and otherwise the National Bank of Georgia's public JSON feed. If neither answers it uses a fixed 2.70. The rate is fixed for the whole run, so a shop's quote and the Guard's check always use the same number. The footer shows it with its source and date ("1 USD = 2.5902 ₾, National Bank of Georgia, 5 Dec"); `GET /api/rate` returns it. `MINDOBA_RATE=fixed` skips the network (the tests use it). The TBC call is built to the documented path and header but has not been run here, since that needs a TBC developer key.
 
 ### Voice request
 
@@ -446,6 +452,10 @@ What ran live on 5 December 2026, rail by rail:
 ## Add a shop with one file
 
 A shop joins with one JSON file in `shops/<id>.json`: name, city, delivery, return terms and products. `npm run shop:check -- shops/<id>.json` validates every field and runs the Guard's content firewall over every title and description, so a listing that would be quarantined is caught before it goes live. On the next start the shop gets its own MCP server behind the Guard, a signing key, a sandbox bank client and a port after the built-in shops; it shows in the console and the agent can buy from it under any mandate that allows it. The template is `shops/example-shop.json.example`, the steps are in `shops/README.md`, and `test/shop.test.mjs` joins a fourth shop this way and buys through the Guard.
+
+## Hosted copy (Render)
+
+`render.yaml` deploys the whole stack as one free web service. `MINDOBA_ONE_PROCESS=1` runs every service in one Node process (about 90 MB instead of about 500 MB for seven), each still on its own port and talking over HTTP as before; `MINDOBA_PUBLIC=1` puts only the console on Render's `PORT`, while the bank, shops, Guard and agent stay on 127.0.0.1 inside the container. The full test suite passes in one-process mode too. The model needs a paid key, so the hosted copy runs in guided mode. Two optional secrets give it the same Devnet test wallets and tGEL mint as the local copy, so Solana payments work there too: `MINDOBA_SOLANA_WALLETS` and `MINDOBA_SOLANA_TOKEN` (base64 JSON). `MINDOBA_ACCESS_CODE` sets the access code when `ACCESS_CODE` is not `off`. The free plan sleeps after 15 minutes without visits; the first visit after that takes about a minute.
 
 ## Reset demo
 
