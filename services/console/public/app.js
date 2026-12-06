@@ -160,6 +160,7 @@ function renderChrome() {
   $('#terms-close').textContent = L.close;
   $('#home-link').setAttribute('aria-label', L.newRequest);
   $('#tour-open-label').textContent = L.tourOpen;
+  $('#tour-solana-label').textContent = L.tourSolana;
   if (typeof renderTour === 'function' && document.getElementById('tour')) renderTour();
   $('#reset-demo').textContent = L.resetDemo;
   $('#reset-demo').hidden = !state.guardView;
@@ -1498,19 +1499,48 @@ function renderPerks() {
           : `<p class="ledger-empty">${L.giftCardsNone}</p>`
       }
     </div>`;
-  $('#mint-coupon')?.addEventListener('click', async () => {
-    state.minting = true;
-    state.perksError = '';
-    renderPerks();
-    try {
-      const result = await api('/api/perks/mint-coupon', {});
-      state.perks = result.perks;
-    } catch (error) {
-      state.perksError = L.mintFailed(error.message);
-    }
-    state.minting = false;
-    renderPerks();
-  });
+  $('#mint-coupon')?.addEventListener('click', mintCoupon);
+  renderNft();
+}
+
+async function mintCoupon() {
+  state.minting = true;
+  state.perksError = '';
+  renderPerks();
+  try {
+    const result = await api('/api/perks/mint-coupon', {});
+    state.perks = result.perks;
+  } catch (error) {
+    state.perksError = L.mintFailed(error.message);
+  }
+  state.minting = false;
+  renderPerks();
+}
+
+// A real Devnet transaction from our test run: a coupon NFT burned and the discounted price paid into escrow at once.
+const NFT_PROOF_TX = 'https://explorer.solana.com/tx/27aHMSEDmhtRPzVgT2YafHhhQjWM3DVpesFejQZYVyTdRkNC7yV7aEqFMXu397iHVqbaihMkBpJeQowxhKXVw9if?cluster=devnet';
+
+/** Home: NFT coupons, the Solana perk. How a coupon is earned, used and burned, and the user's own coupons. */
+function renderNft() {
+  const box = $('#nft');
+  if (!box) return;
+  const p = state.perks;
+  const coupons = p ? [...p.coupons].sort((a, b) => (a.status === 'redeemed') - (b.status === 'redeemed')).slice(0, 3) : [];
+  const canMint = p && p.points.available >= 200 && !state.minting;
+  box.innerHTML = `<div class="strip-head"><h2 id="nft-title">${L.nftTitle}</h2><p>${L.nftLead}</p></div>
+    <div class="nft-grid">
+      <ol class="nft-steps">${L.nftSteps.map((step) => `<li><b>${step.t}</b><span>${step.d}</span></li>`).join('')}</ol>
+      <div class="nft-wallet">
+        <div class="nft-wallet-head"><span>${L.nftYours}</span>${p ? `<span class="nft-points">${esc(L.nftPoints(p.points.available))}</span>` : ''}</div>
+        ${coupons.length ? `<ul class="tickets">${coupons.map(couponTicket).join('')}</ul>` : `<p class="ledger-empty">${p ? L.couponsNone : L.perksLoading}</p>`}
+        <div class="nft-actions">
+          <button type="button" class="btn btn-small btn-ask" id="nft-mint" ${canMint ? '' : 'disabled'}>${state.minting ? L.minting : L.mintCoupon}</button>
+          <a class="chain-link" href="${NFT_PROOF_TX}" target="_blank" rel="noopener">${L.nftProof}</a>
+        </div>
+        ${state.perksError ? `<p class="doc-error">${esc(state.perksError)}</p>` : ''}
+      </div>
+    </div>`;
+  $('#nft-mint')?.addEventListener('click', mintCoupon);
 }
 
 // ---------- Home: one question, a draft to sign, offers, shops, scheduled tasks ----------
@@ -1519,6 +1549,7 @@ function renderHome() {
   renderApprovalBanner();
   renderDraft();
   renderProblems();
+  renderNft();
   renderOffers();
   renderShops();
   renderWatches();
@@ -2436,6 +2467,7 @@ function refresh() {
     const modeChanged = wasGuided !== guided();
     if (offers) state.offers = offers.offers;
     if ($('#wallet').open) renderPerks();
+    else if (state.view === 'home' && perks) renderNft();
     renderWalletChip();
     if (stats) state.stats = stats;
     if (everyone) {
@@ -2638,7 +2670,7 @@ setInterval(() => {
 // the guided agent (deterministic, works with or without the model) and buys without coupons, so a
 // rehearsal never uses up the user's perks.
 const TOUR_STEPS = ['draft', 'sign', 'compare', 'attack', 'paid', 'refund'];
-const tour = { running: false, cancelled: false, step: -1, caption: '', failed: '' };
+const tour = { running: false, cancelled: false, step: -1, caption: '', failed: '', rail: 'tbc-card' };
 
 const tourSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function tourWait(check, timeout = 60_000) {
@@ -2675,7 +2707,7 @@ function renderTour() {
     document.body.append(box);
   }
   const done = !tour.running && !tour.failed && tour.step >= TOUR_STEPS.length;
-  box.innerHTML = `<div class="tour-head"><b>${L.tourTitle}</b>
+  box.innerHTML = `<div class="tour-head"><b>${tour.rail === 'solana-devnet' ? L.tourTitleSolana : L.tourTitle}</b>
       <button type="button" class="btn btn-quiet btn-small" id="tour-stop">${tour.running ? L.tourStop : L.close}</button></div>
     <ol class="tour-steps">${TOUR_STEPS.map((id, i) => `<li class="${i < tour.step || done ? 'is-done' : i === tour.step ? 'is-now' : ''}">${L.tourSteps[id]}</li>`).join('')}</ol>
     <p class="tour-caption">${esc(tour.failed || tour.caption)}</p>
@@ -2702,9 +2734,10 @@ function tourAt(step, caption) {
   renderTour();
 }
 
-async function runTour() {
+async function runTour(rail = 'tbc-card') {
   if (tour.running) return;
-  Object.assign(tour, { running: true, cancelled: false, step: 0, caption: '', failed: '' });
+  Object.assign(tour, { running: true, cancelled: false, step: 0, caption: '', failed: '', rail });
+  const sol = rail === 'solana-devnet';
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   try {
     // 1. One sentence becomes a draft mandate.
@@ -2725,12 +2758,13 @@ async function runTour() {
     await tourSleep(2600);
 
     // 2. The user signs it: the agent gets a limit it cannot break.
-    tourAt('sign', L.tourCaption.sign);
+    tourAt('sign', sol ? L.tourCaption.signSolana : L.tourCaption.sign);
     tourFocus($('#draft .btn-sign'));
     await tourSleep(1800);
     const { later, watch, ...body } = draftBody();
     body.allowed_merchants = body.allowed_merchants.filter((id) => ['eleqtroni', 'iafi-teqnika'].includes(id));
     if (!body.allowed_merchants.length) throw new Error(L.tourNoShops);
+    body.payment_rail = rail;
     await startMandate(body, null);
     await tourSleep(1800);
 
@@ -2763,12 +2797,12 @@ async function runTour() {
     await guideAction({ action: 'buy', option: pick, lang, perks: false });
     await tourWait(() => turnDoneAfter(seq));
     const order = await tourWait(() => state.shops.flatMap((s) => s.orders || []).find((o) => o.status === 'paid'), 20_000);
-    tourAt('paid', L.tourCaption.paid(gel(order.total)));
+    tourAt('paid', sol ? L.tourCaption.paidSolana(gel(order.total)) : L.tourCaption.paid(gel(order.total)));
     tourFocus($('#orders'));
     await tourSleep(3200);
 
     // 6. A return inside the shop's window: refunded, budget released.
-    tourAt('refund', L.tourCaption.refunding);
+    tourAt('refund', sol ? L.tourCaption.refundingSolana : L.tourCaption.refunding);
     seq = lastSeq();
     await tourWait(() => !state.busy, 30_000);
     await guideAction({ action: 'refund', merchant_id: order.merchant_id, order_id: order.order_id, reason: 'judge tour', lang });
@@ -2776,7 +2810,7 @@ async function runTour() {
     await tourWait(() => state.shops.flatMap((s) => s.orders || []).some((o) => o.order_id === order.order_id && o.status !== 'paid'), 20_000).catch(() => null);
     tourFocus($('#mandate'));
     tour.step = TOUR_STEPS.length;
-    tour.caption = L.tourCaption.done;
+    tour.caption = sol ? L.tourCaption.doneSolana : L.tourCaption.done;
   } catch (error) {
     tour.failed = error.message === 'cancelled' ? L.tourStopped : L.tourFailed(error.message === 'timeout' ? L.tourTimeout : error.message);
   } finally {
@@ -2785,7 +2819,8 @@ async function runTour() {
   }
 }
 
-$('#tour-open').addEventListener('click', runTour);
+$('#tour-open').addEventListener('click', () => runTour('tbc-card'));
+$('#tour-solana').addEventListener('click', () => runTour('solana-devnet'));
 
 // ---------- Sandbox phone: approve by text message ----------
 // The request the agent cannot pay alone arrives as an SMS; replying YES or NO sends the same signed
