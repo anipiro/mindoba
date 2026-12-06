@@ -165,11 +165,6 @@ function renderChrome() {
   $('#reset-demo').hidden = !state.guardView;
   document.body.classList.toggle('guard-on', state.guardView);
   $('#ledger').hidden = !state.guardView;
-  // The header stays clean: one note when the agent cannot use the model and works in guided mode.
-  const note = $('#model-note');
-  note.hidden = state.health === null || !guided();
-  note.textContent = L.modeGuided;
-  note.title = state.health?.degraded?.reason || '';
   renderWalletChip();
 }
 

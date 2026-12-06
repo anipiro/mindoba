@@ -39,7 +39,7 @@ const money = (n) => `${Number(n).toFixed(2).replace(/\.00$/, '')} ₾`;
 
 const T = {
   ka: {
-    looking: 'მოდელი ახლა მიუწვდომელია, ამიტომ ვეძებ წესებით: იგივე მინდობილობა, იგივე Guard.',
+    looking: 'ვეძებ ქართულ მაღაზიებში: იგივე მინდობილობა, იგივე Guard.',
     found: (n, shops) => `ვიპოვე ${n} შესაფერისი ვარიანტი ${shops} მაღაზიაში. აირჩიე ერთ-ერთი და „ყიდვა“ დააჭირე.`,
     none: 'მინდობილობის ფარგლებში შესაფერისი ვერაფერი ვიპოვე. სცადე სხვა სიტყვებით ან შეცვალე ბიუჯეტი.',
     noMandate: (m) => `მინდობილობა არ მოქმედებს: ${m}`,
@@ -60,7 +60,7 @@ const T = {
     scheduled: 'დაგეგმილი დავალება: ვყიდულობ საუკეთესო ვარიანტს მინდობილობის ფარგლებში.',
   },
   en: {
-    looking: 'The model is unavailable right now, so I am searching by fixed rules: same mandate, same Guard.',
+    looking: 'Searching the Georgian shops: same mandate, same Guard.',
     found: (n, shops) => `I found ${n} matching ${n === 1 ? 'option' : 'options'} ${shops === 1 ? 'at one shop' : `across ${shops} shops`}. Pick one and press "Buy".`,
     none: 'Nothing within the mandate matches. Try other words or change the budget.',
     noMandate: (m) => `The mandate is not active: ${m}`,
