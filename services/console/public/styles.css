@@ -2225,3 +2225,17 @@ html[data-theme='dark'] .wk-free { color: #3b4741; }
 .nft-points { font: 600 13px/1 var(--sans); color: var(--l-seal); }
 .nft-actions { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
 @media (max-width: 760px) { .nft-grid { grid-template-columns: minmax(0, 1fr); gap: 20px; } }
+
+/* Tour: the proof button is the last step, so it reads as the main action of the box */
+.tour #tour-proof {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  width: 100%; min-height: 44px; margin-top: 14px; padding: 10px 16px;
+  font-size: 15px; font-weight: 600; border: 0; border-radius: 10px;
+  background: var(--l-seal, #17694e); color: #fff;
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--l-seal, #17694e) 60%, black);
+  cursor: pointer;
+}
+.tour #tour-proof:hover { background: color-mix(in srgb, var(--l-seal, #17694e) 86%, black); }
+.tour #tour-proof:active { transform: translateY(2px); box-shadow: none; }
+.tour #tour-proof:focus-visible { outline: 3px solid var(--q-green); outline-offset: 3px; }
+html[data-theme='dark'] .tour #tour-proof { background: #5fd3a3; color: #0c1f18; box-shadow: 0 3px 0 #2c7d5c; }

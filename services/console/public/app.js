@@ -2756,6 +2756,15 @@ async function runTour(rail = 'tbc-card') {
     await tourWait(() => $('#draft-form'));
     tourFocus($('#draft .draft-card') || $('#draft'));
     await tourSleep(2600);
+    // The Solana tour shows the rail switching on the draft itself, so what is signed is visibly Solana Devnet.
+    const railInput = $(`#draft-form input[name="payment_rail"][value="${rail}"]`);
+    if (railInput && !railInput.checked) {
+      tourFocus(railInput.closest('.rail-toggle'));
+      await tourSleep(900);
+      railInput.checked = true;
+      railInput.dispatchEvent(new Event('change', { bubbles: true }));
+      await tourSleep(1400);
+    }
 
     // 2. The user signs it: the agent gets a limit it cannot break.
     tourAt('sign', sol ? L.tourCaption.signSolana : L.tourCaption.sign);
