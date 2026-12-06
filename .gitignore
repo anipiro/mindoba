@@ -2,3 +2,7 @@ node_modules/
 data/
 .env
 *.log
+
+# Recorded demo videos
+demo/*.mp4
+demo/*.webm

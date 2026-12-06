@@ -8,10 +8,14 @@ const gel = (n) => {
   const v = Math.round(Number(n) * 100) / 100;
   return `${Number.isInteger(v) ? v : v.toFixed(2)} ₾`;
 };
+const KA_MONTHS = ['იან.', 'თებ.', 'მარ.', 'აპრ.', 'მაი.', 'ივნ.', 'ივლ.', 'აგვ.', 'სექ.', 'ოქტ.', 'ნოე.', 'დეკ.'];
 /** A date as people read it: 5 Jan 2027 / 5 იან. 2027. */
 const day = (iso) => {
   const d = new Date(String(iso).length === 10 ? `${iso}T12:00:00` : iso);
-  return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleDateString(lang === 'en' ? 'en-GB' : 'ka-GE', { day: 'numeric', month: 'short', year: 'numeric' });
+  if (Number.isNaN(d.getTime())) return String(iso);
+  // Not every browser carries Georgian month names, so they are written out here.
+  if (lang !== 'en') return `${d.getDate()} ${KA_MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 };
 /** Fills {slots} in a translated sentence with ready HTML. */
 const fill = (template, slots) => template.replace(/\{(\w+)\}/g, (_, key) => slots[key] ?? '');
@@ -2858,7 +2862,7 @@ function renderFooter() {
   box.hidden = state.view === 'app';
   if (box.hidden) return;
   const rateLine = rate
-    ? L.footRate(Number(rate.usd_gel).toFixed(4), L.footRateSource[rate.source] || rate.source, rate.date ? new Date(rate.date).toLocaleDateString(lang === 'en' ? 'en-GB' : 'ka-GE', { day: 'numeric', month: 'short' }) : '')
+    ? L.footRate(Number(rate.usd_gel).toFixed(4), L.footRateSource[rate.source] || rate.source, rate.date ? (lang === 'en' ? new Date(rate.date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : `${new Date(rate.date).getDate()} ${KA_MONTHS[new Date(rate.date).getMonth()]}`) : '')
     : '';
   const html = `<div class="foot-inner">
       <div class="foot-brand">

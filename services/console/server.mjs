@@ -315,7 +315,7 @@ export async function start() {
     // A saved item repeats as itself: the console writes the terms from the item, so nothing else is needed.
     const item = req.body.saved_id ? savedItem(String(req.body.saved_id)) : null;
     const text = item ? reorderText(item, req.body.lang) : req.body.text;
-    const form = item ? reorderTerms(item) : req.body.form;
+    const form = item ? reorderTerms(item, req.body.lang) : req.body.form;
     if (!String(text || '').trim()) throw new HttpError(400, 'text_required', 'What should the agent do?');
     if (Number.isNaN(Date.parse(runAt))) throw new HttpError(400, 'run_at_invalid', 'run_at must be a date');
     if (!['once', 'daily', 'weekly'].includes(repeat)) throw new HttpError(400, 'repeat_invalid', 'repeat must be once, daily or weekly');
@@ -414,10 +414,10 @@ export async function start() {
   const reorderText = (item, lang) => (lang === 'en' ? `Buy my usual again: ${item.title_en || item.title}` : `ჩემი ჩვეული ხელახლა: ${item.title}`);
   // The terms of a reorder: this one shop, this one category, and room for the price to move up to 15%.
   // A bigger jump stops at the Guard instead of being paid.
-  function reorderTerms(item) {
+  function reorderTerms(item, lang) {
     const budget = Math.ceil(item.unit_price * item.qty * 1.15 + (item.delivery_fee || 0));
     return {
-      intent: reorderText(item, 'en'),
+      intent: reorderText(item, lang),
       budget_total: budget,
       auto_approve_limit: budget,
       max_quantity: item.qty,
@@ -477,7 +477,7 @@ export async function start() {
   app.post('/api/saved/:id/buy', async (req) => {
     const item = savedItem(req.params.id);
     const lang = req.body.lang === 'en' ? 'en' : 'ka';
-    const created = await createMandate(reorderTerms(item));
+    const created = await createMandate(reorderTerms(item, lang));
     const reorder = { saved_id: item.id, merchant_id: item.merchant_id, sku: item.sku, qty: item.qty, unit_price: item.unit_price };
     forward(await call(`${url('agent')}/sessions/${created.session_id}/messages`, { method: 'POST', body: { text: reorderText(item, lang), reorder, lang } }));
     return { mandate_id: created.mandate.id, session_id: created.session_id };
