@@ -16,6 +16,7 @@ import { createApp, HttpError, call, requireInternal } from '../../shared/http.m
 import { sign, verify, sha256, loadPrivateKey, loadPublicKeys, newId } from '../../shared/crypto.mjs';
 import { serveMcp, toolJson } from '../../shared/mcp.mjs';
 import { loadWallet, walletAddresses, quoteFor, quoteUnits, settlementMemo, transferWithMemo, verifyTransfer, explorerTx, FUNDING_WALLET } from '../../shared/solana.mjs';
+import { productKey, PRICE_PROMISE_DAYS, PRICE_PROMISE_MS } from '../../shared/price-promise.mjs';
 import { couponProblem, priceCart, chargeOf, railAmountOf, recipientOf, isGiftCardSku, GIFT_CARD_AMOUNTS, GIFT_CARD_SKU } from '../../shared/perks.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -159,6 +160,7 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
     solana: o.solana,
     delivery: o.delivery,
     refund: o.refund,
+    ...(o.price_matches?.length ? { price_matches: o.price_matches } : {}),
     created_at: o.created_at,
     return_days: RETURN_DAYS,
     return_until: returnUntil(o.created_at),
@@ -349,7 +351,7 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
       async ({ sku }) => {
         const product = products.get(sku);
         if (!product) return toolJson({ error: 'product_not_found', sku }, true);
-        return toolJson({ merchant_id: merchantId, product: publicProduct(product) });
+        return toolJson({ merchant_id: merchantId, merchant_name: catalog.name, product: publicProduct(product) });
       },
     );
 
@@ -521,93 +523,137 @@ export async function start(merchantId = process.env.MERCHANT_ID) {
           amount: z.number().positive().describe('GEL to refund. Omit for a full refund of what is left.').optional(),
         },
       },
-      async ({ order_id: orderId, reason, amount }) => {
+      async ({ order_id: orderId, reason, amount }) => refundOrder(orderId, reason, amount),
+    );
+
+    server.registerTool(
+      'price_match',
+      {
+        description: `The price promise: when the same item is cheaper at another Mindoba shop within ${PRICE_PROMISE_DAYS} days of the order, this shop pays the difference back to where the payment came from. The cheaper price must be a Cart Mandate signed by the other shop (competitor_offer). Used by the Mindoba Guard.`,
+        inputSchema: {
+          order_id: z.string(),
+          sku: z.string().describe('The item of the order that got cheaper'),
+          competitor_offer: z.object({ cart: z.record(z.string(), z.any()), merchant_signature: z.string() }),
+        },
+      },
+      async ({ order_id: orderId, sku, competitor_offer: offer }) => {
         const order = orders.get(orderId);
         if (!order) return toolJson({ error: 'order_not_found', order_id: orderId }, true);
-        await syncPayment(order);
-        const refundable = order.status === 'paid' || order.status === 'partially_refunded';
-        if (!refundable) return toolJson({ error: 'not_refundable', status: order.status, order_id: orderId }, true);
-        // Solana rail: the part to send back, in token units, in proportion to what the rail carried.
-        let part = null;
-        if (order.rail === 'solana-devnet' && order.paid_by !== 'gift_card') {
-          const leftUnits = order.solana.units - (order.solana.refunded_units || 0);
-          const leftGel = round(order.net_payable - (order.solana_refunded_gel || 0));
-          if (amount !== undefined && amount > leftGel + 0.001) return toolJson({ error: 'amount_too_large', reason: `Refundable amount is ${leftGel} GEL` }, true);
-          if (amount !== undefined && amount < leftGel - 0.001) {
-            if (order.gift_applied > 0) return toolJson({ error: 'partial_refund_unsupported', reason: 'An order that a gift card helped pay is refunded in full on the Solana rail.' }, true);
-            const units = Math.min(leftUnits, Math.round((order.solana.units * amount) / order.net_payable));
-            if (units < 1) return toolJson({ error: 'amount_too_small', reason: 'The amount is below one token unit' }, true);
-            part = { gel: round(amount), units, everything: false };
-          } else {
-            part = { gel: leftGel, units: leftUnits, everything: true };
-          }
+        const line = (order.items || []).find((item) => item.sku === sku);
+        if (!line) return toolJson({ error: 'item_not_in_order', sku }, true);
+        if ((order.price_matches || []).some((m) => m.sku === sku)) return toolJson({ error: 'already_matched', sku }, true);
+        const ordered = Date.parse(order.created_at);
+        if (Date.now() - ordered > PRICE_PROMISE_MS) return toolJson({ error: 'promise_expired', reason: `The price promise lasts ${PRICE_PROMISE_DAYS} days from the order.` }, true);
+        const cart = offer.cart;
+        if (!cart || cart.merchant_id === merchantId) return toolJson({ error: 'offer_invalid', reason: 'The offer must come from another shop.' }, true);
+        if (!publicKeys[cart.merchant_id]) Object.assign(publicKeys, loadPublicKeys()); // a shop that joined after this one started
+        if (!publicKeys[cart.merchant_id] || !verify(cart, offer.merchant_signature, publicKeys[cart.merchant_id])) return toolJson({ error: 'offer_signature_invalid', reason: 'The offer is not signed by the shop it names.' }, true);
+        const offered = Date.parse(cart.created_at);
+        if (!(offered >= ordered - 60_000 && offered - ordered <= PRICE_PROMISE_MS)) return toolJson({ error: 'offer_out_of_window', reason: `The offer must be made within ${PRICE_PROMISE_DAYS} days of the order.` }, true);
+        const own = products.get(sku);
+        const key = productKey(line.title) || productKey(own?.title_en);
+        const match = (cart.items || []).find((item) => key && productKey(item.title) === key);
+        if (!match) return toolJson({ error: 'not_the_same_item', reason: 'The offer is for a different item.' }, true);
+        if (!(match.unit_price < line.unit_price)) return toolJson({ error: 'not_cheaper', reason: `${match.unit_price} GEL is not below the ${line.unit_price} GEL paid.` }, true);
+        const difference = round((line.unit_price - match.unit_price) * line.qty);
+        const result = await refundOrder(orderId, `Price promise: ${match.title} costs ${match.unit_price} GEL at ${cart.merchant_name || cart.merchant_id}`, difference, { priceMatch: true });
+        if (!result.isError) {
+          const record = { sku, title: line.title, paid: line.unit_price, competitor_price: match.unit_price, competitor_merchant: cart.merchant_id, competitor_name: cart.merchant_name || cart.merchant_id, competitor_cart_id: cart.cart_id, qty: line.qty, difference, at: new Date().toISOString() };
+          (order.price_matches ||= []).push(record);
+          const view = JSON.parse(result.content[0].text);
+          return toolJson({ ...view, price_matches: order.price_matches, price_match: record });
         }
-        const problemDelivery = ['damaged', 'lost', 'late'].includes(order.delivery?.status);
-        if (!problemDelivery && new Date().toISOString().slice(0, 10) > returnUntil(order.created_at)) {
-          return toolJson({ error: 'return_window_closed', reason: `The ${RETURN_DAYS}-day return window closed on ${returnUntil(order.created_at)}.`, reason_ka: `${RETURN_DAYS}-დღიანი დაბრუნების ვადა ${returnUntil(order.created_at)}-ს ამოიწურა.` }, true);
-        }
-
-        const giftLeft = round(order.gift_applied - order.gift_refunded);
-        if (order.paid_by === 'gift_card') {
-          // Paid by gift card alone: the whole amount goes back to the gift card, through the Guard's ledger.
-          if (amount !== undefined && amount < order.charge - 0.001) return toolJson({ error: 'partial_refund_unsupported', reason: 'An order paid by gift card is refunded in full.' }, true);
-          order.gift_refunded = order.gift_applied;
-          order.status = 'refunded';
-          order.payment_status = 'Returned';
-          order.refund = { id: newId('rf'), amount: order.charge, gift_card_gel: giftLeft, reason, at: new Date().toISOString() };
-          restock(order);
-          return toolJson(orderView(order));
-        }
-        if (order.rail === 'solana-devnet' && order.escrow === 'ESCROW_HELD') {
-          // The shop agrees; the Guard, which holds the escrow, sends the money back and reports the transaction.
-          order.refund_reason = reason;
-          order.pending_refund = part;
-          return toolJson({ ...orderView(order), escrow_refund_requested: true, refund: { amount: part.everything ? order.charge : part.gel, units: part.units, partial: !part.everything, reason, pending: true } });
-        }
-        if (order.rail === 'solana-devnet') {
-          let signature;
-          try {
-            // Already released to the shop: the shop pays it back to the wallet that paid, and nowhere else.
-            signature = await transferWithMemo(loadWallet(merchantId), order.solana.payer, part.units, `mindoba-refund:${order.order_id}`);
-          } catch (error) {
-            return toolJson({ error: 'refund_failed', reason: `The Devnet refund transaction failed: ${error.message.split('\n')[0]}` }, true);
-          }
-          order.solana.refunded_units = (order.solana.refunded_units || 0) + part.units;
-          if (!part.everything) {
-            order.solana_refunded_gel = round((order.solana_refunded_gel || 0) + part.gel);
-            order.status = 'partially_refunded';
-            order.refund = { id: newId('rf'), amount: part.gel, units: part.units, reason, at: new Date().toISOString(), partial: true, solana_signature: signature, explorer_url: explorerTx(signature) };
-            return toolJson(orderView(order));
-          }
-          order.status = 'refunded';
-          order.payment_status = 'Returned';
-          order.gift_refunded = order.gift_applied;
-          order.refund = { id: newId('rf'), amount: order.charge, units: part.units, gift_card_gel: giftLeft, reason, at: new Date().toISOString(), solana_signature: signature, explorer_url: explorerTx(signature) };
-        } else {
-          // The gift card part first, then the card.
-          const asked = amount === undefined ? round(order.charge - order.gift_refunded - (order.card_refunded || 0)) : amount;
-          const giftPart = round(Math.min(asked, giftLeft));
-          const cardPart = round(asked - giftPart);
-          let returned = order.card_refunded || 0;
-          if (cardPart > 0.001) {
-            const cancelled = await bank(`/v1/tpay/payments/${order.pay_id}/cancel`, { method: 'POST', body: amount === undefined ? {} : { amount: cardPart } });
-            if (!cancelled.ok) return toolJson({ error: 'refund_failed', reason: cancelled.data.detail || cancelled.data.message }, true);
-            returned = cancelled.data.returnedAmount;
-          }
-          order.gift_refunded = round(order.gift_refunded + giftPart);
-          order.card_refunded = returned;
-          await syncPayment(order);
-          const everything = order.gift_refunded >= order.gift_applied - 0.001 && returned >= order.net_payable - 0.001;
-          order.status = everything ? 'refunded' : 'partially_refunded';
-          if (everything) order.payment_status = 'Returned';
-          order.refund = { id: newId('rf'), amount: asked, ...(giftPart > 0 ? { gift_card_gel: giftPart } : {}), card_gel: cardPart, reason, at: new Date().toISOString(), partial: !everything };
-        }
-        if (order.status === 'refunded') restock(order);
-        return toolJson(orderView(order));
+        return result;
       },
     );
 
     return server;
+  }
+
+  /** Refunds an order, in full or in part. The price promise refunds outside the return window. */
+  async function refundOrder(orderId, reason, amount, { priceMatch = false } = {}) {
+    const order = orders.get(orderId);
+    if (!order) return toolJson({ error: 'order_not_found', order_id: orderId }, true);
+    await syncPayment(order);
+    const refundable = order.status === 'paid' || order.status === 'partially_refunded';
+    if (!refundable) return toolJson({ error: 'not_refundable', status: order.status, order_id: orderId }, true);
+    // Solana rail: the part to send back, in token units, in proportion to what the rail carried.
+    let part = null;
+    if (order.rail === 'solana-devnet' && order.paid_by !== 'gift_card') {
+      const leftUnits = order.solana.units - (order.solana.refunded_units || 0);
+      const leftGel = round(order.net_payable - (order.solana_refunded_gel || 0));
+      if (amount !== undefined && amount > leftGel + 0.001) return toolJson({ error: 'amount_too_large', reason: `Refundable amount is ${leftGel} GEL` }, true);
+      if (amount !== undefined && amount < leftGel - 0.001) {
+        if (order.gift_applied > 0) return toolJson({ error: 'partial_refund_unsupported', reason: 'An order that a gift card helped pay is refunded in full on the Solana rail.' }, true);
+        const units = Math.min(leftUnits, Math.round((order.solana.units * amount) / order.net_payable));
+        if (units < 1) return toolJson({ error: 'amount_too_small', reason: 'The amount is below one token unit' }, true);
+        part = { gel: round(amount), units, everything: false };
+      } else {
+        part = { gel: leftGel, units: leftUnits, everything: true };
+      }
+    }
+    const problemDelivery = ['damaged', 'lost', 'late'].includes(order.delivery?.status);
+    if (!priceMatch && !problemDelivery && new Date().toISOString().slice(0, 10) > returnUntil(order.created_at)) {
+      return toolJson({ error: 'return_window_closed', reason: `The ${RETURN_DAYS}-day return window closed on ${returnUntil(order.created_at)}.`, reason_ka: `${RETURN_DAYS}-დღიანი დაბრუნების ვადა ${returnUntil(order.created_at)}-ს ამოიწურა.` }, true);
+    }
+
+    const giftLeft = round(order.gift_applied - order.gift_refunded);
+    if (order.paid_by === 'gift_card') {
+      // Paid by gift card alone: the whole amount goes back to the gift card, through the Guard's ledger.
+      if (amount !== undefined && amount < order.charge - 0.001) return toolJson({ error: 'partial_refund_unsupported', reason: 'An order paid by gift card is refunded in full.' }, true);
+      order.gift_refunded = order.gift_applied;
+      order.status = 'refunded';
+      order.payment_status = 'Returned';
+      order.refund = { id: newId('rf'), amount: order.charge, gift_card_gel: giftLeft, reason, at: new Date().toISOString() };
+      restock(order);
+      return toolJson(orderView(order));
+    }
+    if (order.rail === 'solana-devnet' && order.escrow === 'ESCROW_HELD') {
+      // The shop agrees; the Guard, which holds the escrow, sends the money back and reports the transaction.
+      order.refund_reason = reason;
+      order.pending_refund = part;
+      return toolJson({ ...orderView(order), escrow_refund_requested: true, refund: { amount: part.everything ? order.charge : part.gel, units: part.units, partial: !part.everything, reason, pending: true } });
+    }
+    if (order.rail === 'solana-devnet') {
+      let signature;
+      try {
+        // Already released to the shop: the shop pays it back to the wallet that paid, and nowhere else.
+        signature = await transferWithMemo(loadWallet(merchantId), order.solana.payer, part.units, `mindoba-refund:${order.order_id}`);
+      } catch (error) {
+        return toolJson({ error: 'refund_failed', reason: `The Devnet refund transaction failed: ${error.message.split('\n')[0]}` }, true);
+      }
+      order.solana.refunded_units = (order.solana.refunded_units || 0) + part.units;
+      if (!part.everything) {
+        order.solana_refunded_gel = round((order.solana_refunded_gel || 0) + part.gel);
+        order.status = 'partially_refunded';
+        order.refund = { id: newId('rf'), amount: part.gel, units: part.units, reason, at: new Date().toISOString(), partial: true, solana_signature: signature, explorer_url: explorerTx(signature) };
+        return toolJson(orderView(order));
+      }
+      order.status = 'refunded';
+      order.payment_status = 'Returned';
+      order.gift_refunded = order.gift_applied;
+      order.refund = { id: newId('rf'), amount: order.charge, units: part.units, gift_card_gel: giftLeft, reason, at: new Date().toISOString(), solana_signature: signature, explorer_url: explorerTx(signature) };
+    } else {
+      // The gift card part first, then the card.
+      const asked = amount === undefined ? round(order.charge - order.gift_refunded - (order.card_refunded || 0)) : amount;
+      const giftPart = round(Math.min(asked, giftLeft));
+      const cardPart = round(asked - giftPart);
+      let returned = order.card_refunded || 0;
+      if (cardPart > 0.001) {
+        const cancelled = await bank(`/v1/tpay/payments/${order.pay_id}/cancel`, { method: 'POST', body: amount === undefined ? {} : { amount: cardPart } });
+        if (!cancelled.ok) return toolJson({ error: 'refund_failed', reason: cancelled.data.detail || cancelled.data.message }, true);
+        returned = cancelled.data.returnedAmount;
+      }
+      order.gift_refunded = round(order.gift_refunded + giftPart);
+      order.card_refunded = returned;
+      await syncPayment(order);
+      const everything = order.gift_refunded >= order.gift_applied - 0.001 && returned >= order.net_payable - 0.001;
+      order.status = everything ? 'refunded' : 'partially_refunded';
+      if (everything) order.payment_status = 'Returned';
+      order.refund = { id: newId('rf'), amount: asked, ...(giftPart > 0 ? { gift_card_gel: giftPart } : {}), card_gel: cardPart, reason, at: new Date().toISOString(), partial: !everything };
+    }
+    if (order.status === 'refunded') restock(order);
+    return toolJson(orderView(order));
   }
 
   // ---- HTTP ----

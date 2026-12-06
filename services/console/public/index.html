@@ -7,7 +7,7 @@
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&family=Noto+Sans+Georgian:wdth,wght@75..100,400..800&family=Noto+Sans:wght@400;500;600;700&family=Noto+Serif+Georgian:wght@500;700&family=Noto+Serif:wght@500;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700;800&family=Noto+Sans+Georgian:wdth,wght@75..100,400..800&family=Noto+Sans:wght@400;500;600;700&family=Noto+Serif+Georgian:wdth,wght@62.5..100,500..800&family=Noto+Serif:wdth,wght@62.5..100,500..800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
   <script>try { const t = new URLSearchParams(location.search).get('theme') || localStorage.getItem('mindoba-theme'); if (t === 'dark') document.documentElement.dataset.theme = 'dark'; } catch {}</script>
 </head>
@@ -44,6 +44,7 @@
     <section class="hero" aria-labelledby="ask-title">
       <div class="hero-inner">
         <h1 id="ask-title" class="hero-title"></h1>
+        <p class="hero-kicker" id="hero-kicker"></p>
         <p class="hero-sub" id="hero-sub"></p>
         <form class="ask-line" id="ask-form">
           <label class="visually-hidden" for="ask-text" id="ask-label"></label>
@@ -55,7 +56,7 @@
         <p class="voice-live" id="voice-live" aria-live="polite" hidden></p>
         <p class="ask-status" id="ask-status"></p>
         <p class="live-line" id="live-line" hidden></p>
-        <p class="tour-open-line"><button type="button" class="tour-open" id="tour-open"><span class="tour-play" aria-hidden="true"></span><span id="tour-open-label"></span></button></p>
+        <p class="tour-open-line"><button type="button" class="tour-open" id="tour-open"><span class="tour-play" aria-hidden="true"></span><span id="tour-open-label"></span></button><button type="button" class="trick-open" id="trick-open" aria-haspopup="dialog"></button></p>
         <div class="hero-desk" id="hero-desk">
           <figure class="hero-card" id="hero-card" aria-labelledby="hero-card-cap"></figure>
           <div class="hero-receipt" id="hero-receipt" aria-live="off"></div>
@@ -66,6 +67,7 @@
     <section id="approval-banner" aria-live="assertive"></section>
     <section id="draft" aria-live="polite"></section>
     <section class="cases" id="cases" aria-label="Ready cases"></section>
+    <section class="strip planner" id="planner" aria-labelledby="planner-title"></section>
     <section class="problems" id="problems" aria-labelledby="problems-title"></section>
     <section class="strip" id="offers" aria-labelledby="offers-title"></section>
     <section class="strip" id="shops" aria-labelledby="shops-title"></section>
@@ -133,6 +135,10 @@
     <article class="document" id="terms-form"></article>
   </dialog>
 
+  <!-- Try to trick the agent: a poisoned listing goes through the Guard's firewall, live. -->
+  <dialog class="drawer trick" id="trick" aria-labelledby="trick-title"></dialog>
+  <!-- Join as a shop: a product list in, an agent-ready shop out. -->
+  <dialog class="drawer drawer-wide join" id="join" aria-labelledby="join-title"></dialog>
   <!-- Sandbox phone: an approval request as a text message. Simulated: no message leaves this page. -->
   <aside class="phone" id="phone" hidden aria-live="polite"></aside>
 

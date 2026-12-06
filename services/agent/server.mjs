@@ -10,7 +10,7 @@ import { newId, sha256 } from '../../shared/crypto.mjs';
 import { createClaudeModel, describeModelError } from './model.mjs';
 import { runTurn, connectTools } from './loop.mjs';
 import { cliAvailable, runTurnWithCli } from './claude-cli.mjs';
-import { guideAuto, guideBuy, guideRefund, guideSearch, langOf } from './guide.mjs';
+import { guideAuto, guideBuy, guideRefund, guideReorder, guideSearch, langOf } from './guide.mjs';
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 
@@ -104,6 +104,12 @@ export async function start() {
             const last = current.messages[turnStart];
             if (Array.isArray(last?.content)) last.content.push({ type: 'text', text: note.trim() });
           }
+        }
+        // A saved item bought again needs no model: the exact product, by SKU, through the same Guard.
+        if (req.body.reorder) {
+          await guideReorder({ mandateId: current.mandateId, reorder: req.body.reorder, emit: (event) => emit(current, event), lang: req.body.lang === 'en' ? 'en' : 'ka' });
+          current.messages.length = turnStart;
+          return;
         }
         if (backend === 'guide') {
           await (req.body.scheduled ? guideAuto : guideSearch)({ mandateId: current.mandateId, text: String(req.body.guide_text || text), emit: (event) => emit(current, event), ...(['ka', 'en'].includes(req.body.lang) ? { lang: req.body.lang } : {}) });

@@ -4,7 +4,15 @@ import { STRINGS } from './i18n.js';
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
-const gel = (n) => `${Number(n).toFixed(2)} ₾`;
+const gel = (n) => {
+  const v = Math.round(Number(n) * 100) / 100;
+  return `${Number.isInteger(v) ? v : v.toFixed(2)} ₾`;
+};
+/** A date as people read it: 5 Jan 2027 / 5 იან. 2027. */
+const day = (iso) => {
+  const d = new Date(String(iso).length === 10 ? `${iso}T12:00:00` : iso);
+  return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleDateString(lang === 'en' ? 'en-GB' : 'ka-GE', { day: 'numeric', month: 'short', year: 'numeric' });
+};
 /** Fills {slots} in a translated sentence with ready HTML. */
 const fill = (template, slots) => template.replace(/\{(\w+)\}/g, (_, key) => slots[key] ?? '');
 
@@ -48,6 +56,8 @@ const state = {
   offers: [],
   prefs: { favorites: [], default_rail: 'tbc-card' },
   schedules: [],
+  saved: [], // my usuals: items bought once, kept so the next order needs no search
+  repeatOpen: null, // the saved item whose repeat form is open
   watches: [],
   stats: null, // proof counted by the Guard from its signed journal
   approvalsAll: [], // pending approvals of every mandate, for runs nobody is watching
@@ -61,6 +71,7 @@ try {
 }
 
 /** Mandate terms of the ready scenarios. Texts are in i18n.js. */
+
 const PRESETS = {
   spaghetti: { budget_total: 90, auto_approve_limit: 90, max_quantity: 12, categories: ['groceries'], merchants: ['sakhli-market'] },
   gaming: { budget_total: 800, auto_approve_limit: 600, max_quantity: 6, max_authorizations: 8, categories: ['peripherals', 'monitors', 'accessories'], merchants: ['eleqtroni', 'iafi-teqnika'] },
@@ -122,8 +133,11 @@ function renderChrome() {
   $('#lang-switch').setAttribute('aria-label', L.langLabel);
   document.querySelectorAll('#lang-switch button').forEach((button) => button.setAttribute('aria-pressed', button.dataset.lang === lang));
   // Three short sentences in order: what you do, what you sign, what the agent does.
-  $('#ask-title').innerHTML = L.heroLines.map((line, i) => `<span class="hero-line"><span class="hero-step" aria-hidden="true">${i + 1}</span>${esc(line)}</span>`).join('');
+  $('#ask-title').innerHTML = `<span class="hero-title-start">${esc(L.heroTitle)}</span> <span class="hero-title-end">${esc(L.heroTitleEnd)}<svg class="hero-sign" viewBox="0 0 300 24" preserveAspectRatio="none" aria-hidden="true"><path d="M4 16c38-9 84-12 132-8 30 2.6 52 6 80 3.4 26-2.4 48-8 80-9.4" pathLength="1"/></svg></span>`;
+  if ($('#hero-kicker')) $('#hero-kicker').textContent = L.heroKicker;
   $('#hero-sub').textContent = L.heroSub;
+  if ($('#trick-open')) $('#trick-open').textContent = L.trickOpen;
+  if ($('#join')?.open) renderJoin();
   renderTryLine();
   $('#views').setAttribute('aria-label', L.viewsLabel);
   document.querySelectorAll('#views [data-view]').forEach((button) => {
@@ -624,7 +638,7 @@ function trackerHtml() {
     .map((id, i) => {
       const cls = i < at ? 'is-done' : i === at ? 'is-now' : '';
       const label = id === 'result' && waiting ? L.trackerWaiting : L.trackerSteps[id];
-      return `<li class="${cls}"${i === at ? ' aria-current="step"' : ''}><span class="tracker-dot" aria-hidden="true">${i + 1}</span>${label}</li>`;
+      return `<li class="${cls}"${i === at ? ' aria-current="step"' : ''}><span class="tracker-dot" aria-hidden="true">${i < at ? '<svg viewBox="0 0 12 12" width="10" height="10"><path d="M2.5 6.3l2.3 2.3 4.7-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>' : ''}</span>${label}</li>`;
     })
     .join('')}</ol>`;
 }
@@ -957,6 +971,12 @@ function describeAudit(entry) {
         A.refund_verified(gel(d.amount)) + (d.partial ? ` (${A.refundPartial})` : d.escrow === 'REFUNDED' ? ` (${A.refundFromEscrow})` : ''),
         d.explorer_url ? chainLink(d.signature, d.explorer_url) : text(d.order_id),
       ];
+    case 'price_promise_found':
+      return ['hold', A.price_promise_found(gel(d.price), shopName(d.merchant_id)), text(`${gel(d.paid)} → ${gel(d.price)}`)];
+    case 'price_promise_paid':
+      return ['go', A.price_promise_paid(gel(d.difference)), text(`${d.title}: ${shopName(d.competitor_merchant)} ${gel(d.competitor_price)}`)];
+    case 'price_promise_refused':
+      return ['hold', A.price_promise_refused, text(d.reason)];
     case 'status_mismatch':
       return ['stop', A.status_mismatch, text(A.mismatchDetail(d.merchant_says, d.bank_says))];
     case 'cart_signature_invalid':
@@ -1083,7 +1103,38 @@ function escrowLine(o) {
     </div>`;
 }
 
+/** The price promise on an order: what came back, or a check for a lower price while the 7 days last. */
+const promiseChecked = new Map(); // order id -> 'none' after a check found nothing
+function promiseLine(o) {
+  const matches = o.price_matches || [];
+  if (matches.length) {
+    return matches.map((m) => `<div class="promise-line is-paid"><span class="promise-mark" aria-hidden="true">↓</span>${esc(L.promiseBack(gel(m.difference), shopName(m.competitor_merchant)))}</div>`).join('');
+  }
+  const open = ['paid', 'partially_refunded'].includes(o.status) && o.paid_by !== 'gift_card' && Date.now() - Date.parse(o.created_at) < 7 * 86_400_000;
+  if (!open) return '';
+  return promiseChecked.get(o.order_id) === 'none'
+    ? `<div class="promise-line">${L.promiseNone}</div>`
+    : `<div class="promise-line"><button type="button" class="link-btn" data-promise="${o.order_id}">${L.promiseCheck}</button></div>`;
+}
+document.addEventListener('click', async (event) => {
+  const button = event.target.closest?.('[data-promise]');
+  if (!button) return;
+  button.disabled = true;
+  const result = await api('/api/price-promise', { order_id: button.dataset.promise }).catch(() => null);
+  if (!result?.claimed?.length) promiseChecked.set(button.dataset.promise, 'none');
+  await refresh();
+});
+
 /** What the user can do with an order: confirm it arrived, report a defect with a photo, take the evidence. */
+/** "Save to my usuals": shown on paid orders of things that can be bought again. */
+function saveUsualButton(o) {
+  if (o.status !== 'paid' || o.items.every((i) => /^MND-GC-/.test(i.sku))) return '';
+  const done = state.saved.some((x) => x.merchant_id === o.merchant_id && o.items.some((i) => i.sku === x.sku));
+  return done
+    ? `<span class="usual-saved">${L.savedUsual}</span>`
+    : `<button class="btn btn-small btn-quiet btn-usual" data-save-usual="${esc(o.order_id)}" data-shop="${esc(o.merchant_id)}">${L.saveUsual}</button>`;
+}
+
 function orderActions(o) {
   const session = state.sessionId ? `session=${state.sessionId}` : '';
   const base = `/api/disputes/${o.merchant_id}/${o.order_id}`;
@@ -1094,6 +1145,7 @@ function orderActions(o) {
   const canConfirm = o.delivery?.status !== 'delivered' && o.escrow !== 'RELEASED';
   return `<div class="row-actions">
       ${canConfirm ? `<button class="btn btn-small btn-go" data-confirm="${o.order_id}" data-shop="${o.merchant_id}">${L.confirmDelivery}</button>` : ''}
+      ${saveUsualButton(o)}
       <button class="btn btn-small btn-quiet" data-return="${o.order_id}" ${state.busy ? 'disabled' : ''}>${L.returnBtn}</button>
       <button class="btn btn-small btn-ask" data-defect="${o.order_id}" aria-expanded="${state.defect === o.order_id}">${L.reportDefect}</button>
       ${papers}
@@ -1310,9 +1362,10 @@ function renderOrders() {
             const returnable = o.status === 'paid' && o.return_until;
             return `<li><div class="row-head"><span>${esc(o.items.map((i) => i.title).join(', '))}</span><span class="status status-${ORDER_TONE[o.status] || 'wait'}">${L.orderStatus[o.status] || esc(o.status)}</span></div>
               <div class="row-sub">${o.netPayableGel !== undefined ? L.cartNet(gel(o.total), gel(o.netPayableGel)) : gel(o.total)}, ${esc(shopName(o.merchant_id))}${o.delivery ? `, ${L.deliveryLabel(L.delivery[o.delivery.status] || o.delivery.status)}` : ''}${o.paid_by === 'gift_card' ? `, ${L.paidByGift}` : ''}</div>
-              ${returnable ? `<div class="row-sub return-line">${esc(L.returnUntil(o.return_until))}</div>` : ''}
+              ${returnable ? `<div class="row-sub return-line">${esc(L.returnUntil(day(o.return_until)))}</div>` : ''}
               ${o.recipient ? `<div class="row-sub">${esc(L.recipientLine(`${o.recipient.recipientName}, ${o.recipient.recipientAddress}`))}</div>` : ''}
               ${escrowLine(o)}
+              ${promiseLine(o)}
               ${orderActions(o)}</li>`;
           })
           .join('')}</ul>`
@@ -1338,6 +1391,18 @@ function renderOrders() {
         renderTalk();
       }
       refresh();
+    }),
+  );
+  panel.querySelectorAll('[data-save-usual]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      const item = await api('/api/saved', { merchant_id: button.dataset.shop, order_id: button.dataset.saveUsual }).catch((error) => ({ error }));
+      if (item.error) {
+        state.events.push({ type: 'error', message: L.usualFailed(item.error.message) });
+        renderTalk();
+      }
+      await loadSchedules();
+      renderOrders();
     }),
   );
   panel.querySelectorAll('[data-defect]').forEach((button) =>
@@ -1368,7 +1433,7 @@ const shortKey = (key) => `${String(key).slice(0, 6)}…${String(key).slice(-4)}
 
 function couponTicket(c) {
   const scope = c.scope === 'merchant' ? L.couponScopeShop(shopName(c.merchant_id)) : L.couponScopePlatform;
-  const terms = [scope, c.min_spend_gel ? L.couponMin(gel(c.min_spend_gel)) : '', c.expires_at ? L.couponUntil(c.expires_at.slice(0, 10)) : ''].filter(Boolean).join(', ');
+  const terms = [scope, c.min_spend_gel ? L.couponMin(gel(c.min_spend_gel)) : '', c.expires_at ? L.couponUntil(day(c.expires_at.slice(0, 10))) : ''].filter(Boolean).join(', ');
   const links = [
     c.nft_explorer_url ? `<a class="chain-link" href="${esc(c.nft_explorer_url)}" target="_blank" rel="noopener">${L.nftLink} ${esc(shortKey(c.nft_mint))}</a>` : '',
     c.burn_signature ? `<a class="chain-link" href="${esc(`https://explorer.solana.com/tx/${c.burn_signature}?cluster=devnet`)}" target="_blank" rel="noopener">${L.burnLink}</a>` : '',
@@ -1722,7 +1787,7 @@ async function signDraft(event) {
 function offerCard(o) {
   const ticket = (kind, value, title, terms, extra = '') =>
     `<li class="ticket-offer offer-${kind}" ${extra}><span class="offer-value">${value}</span><span class="offer-body"><b>${title}</b><span>${terms}</span></span></li>`;
-  const until = o.expires_at ? L.offerUntil(o.expires_at.slice(0, 10)) : '';
+  const until = o.expires_at ? L.offerUntil(day(o.expires_at.slice(0, 10))) : '';
   const valueOf = (x) => (x.unit === 'percent' ? `−${x.value}%` : `−${x.value} ₾`);
   switch (o.kind) {
     case 'first_order':
@@ -1817,7 +1882,8 @@ function renderShops() {
           </div>
         </li>`;
       })
-      .join('')}</ul>`;
+      .join('')}
+      <li class="shop shop-add"><button type="button" class="shop-add-btn" data-join-open aria-haspopup="dialog"><span class="shop-add-plus" aria-hidden="true">+</span><span class="shop-add-text"><b>${L.joinOpen}</b><small>${L.joinCardHint}</small></span></button></li></ul>`;
   // The poll redraws the home every few seconds; replace the cards only when something changed.
   if (box.dataset.html === html) return;
   box.dataset.html = html;
@@ -1837,13 +1903,162 @@ function renderShops() {
   );
 }
 
+// ---------- My week: repeat purchases on a calendar, and my usuals ----------
+const hhmm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+const DAY_MS = 86_400_000;
+
+/** Every run of the scheduled tasks that falls in the next seven days, starting today. */
+function weekRuns(start) {
+  const end = start.getTime() + 7 * DAY_MS;
+  const runs = [];
+  for (const t of state.schedules.filter((x) => x.status === 'scheduled')) {
+    const step = t.repeat === 'daily' ? DAY_MS : t.repeat === 'weekly' ? 7 * DAY_MS : 0;
+    for (let at = Date.parse(t.run_at); at < end; at += step || Infinity) {
+      if (at >= start.getTime()) runs.push({ at: new Date(at), task: t });
+      if (!step) break;
+    }
+  }
+  return runs.sort((a, b) => a.at - b.at);
+}
+
+/** The next moment that matches "every day at 09:00" or "every Tuesday at 09:00". */
+function nextRun(repeat, weekday, at) {
+  const [h, m] = String(at || '09:00').split(':').map(Number);
+  const d = new Date();
+  d.setHours(h || 0, m || 0, 0, 0);
+  if (repeat === 'weekly') d.setDate(d.getDate() + ((Number(weekday) - d.getDay() + 7) % 7));
+  if (d.getTime() <= Date.now()) d.setDate(d.getDate() + (repeat === 'weekly' ? 7 : 1));
+  return d;
+}
+
+const usualTitle = (x) => (lang === 'en' ? x.title_en || x.title : x.title);
+const repeatOf = (x) => state.schedules.find((t) => t.status === 'scheduled' && t.reorder?.saved_id === x.id);
+function repeatText(t) {
+  const d = new Date(t.run_at);
+  return t.repeat === 'daily' ? L.usualDaily(hhmm(d)) : t.repeat === 'weekly' ? L.usualWeekly(L.weekdaysEvery[d.getDay()], hhmm(d)) : whenText(t.run_at);
+}
+
+function renderPlanner() {
+  const box = $('#planner');
+  if (!box) return;
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const runs = weekRuns(start);
+  const days = Array.from({ length: 7 }, (_, i) => new Date(start.getTime() + i * DAY_MS));
+  const week = days
+    .map((d, i) => {
+      const today = runs.filter((r) => r.at.toDateString() === d.toDateString());
+      return `<li class="wk-day ${i === 0 ? 'is-today' : ''} ${today.length ? 'has-runs' : ''}">
+        <p class="wk-head"><span class="wk-name">${i === 0 ? L.planToday : esc(L.weekdays[d.getDay()])}</span><span class="wk-date">${d.getDate()}</span></p>
+        ${today.length ? `<ul class="wk-runs">${today.map((r) => `<li><time>${hhmm(r.at)}</time><span>${esc(r.task.reorder ? usualTitle(state.saved.find((x) => x.id === r.task.reorder.saved_id) || { title: r.task.text }) : r.task.text)}</span></li>`).join('')}</ul>` : `<p class="wk-free">${L.planEmptyDay}</p>`}
+      </li>`;
+    })
+    .join('');
+  const usuals = state.saved.length
+    ? `<ul class="usuals">${state.saved
+        .map((x) => {
+          const rep = repeatOf(x);
+          const open = state.repeatOpen === x.id;
+          const cap = Math.ceil(x.unit_price * x.qty * 1.15 + (x.delivery_fee || 0));
+          return `<li class="usual ${rep ? 'is-repeating' : ''}">
+            <div class="usual-main">
+              <p class="usual-title">${esc(usualTitle(x))}${x.qty > 1 ? ` <span class="usual-qty">× ${x.qty}</span>` : ''}</p>
+              <p class="usual-sub">${esc(L.usualLine(gel(x.unit_price), shopName(x.merchant_id)))}</p>
+              ${rep ? `<p class="usual-rep">${esc(L.usualRepeats(repeatText(rep)))}</p>` : ''}
+            </div>
+            <div class="usual-actions">
+              <button class="btn btn-small btn-primary" data-usual-buy="${x.id}">${L.usualBuy}</button>
+              ${rep ? `<button class="btn btn-small btn-quiet" data-usual-stop="${rep.id}">${L.usualStop}</button>` : `<button class="btn btn-small btn-quiet" data-usual-repeat="${x.id}" aria-expanded="${open}">${L.usualRepeat}</button>`}
+              <button class="usual-x" data-usual-remove="${x.id}" aria-label="${esc(L.usualRemoveLabel(usualTitle(x)))}" title="${esc(L.usualRemove)}">×</button>
+            </div>
+            ${
+              open
+                ? `<form class="usual-form" data-usual-form="${x.id}">
+                    <label><span>${L.usualEvery}</span><select name="repeat"><option value="weekly">${L.repeat.weekly}</option><option value="daily">${L.repeat.daily}</option></select></label>
+                    <label class="usual-weekday"><span>${L.usualDay}</span><select name="weekday">${[1, 2, 3, 4, 5, 6, 0].map((w) => `<option value="${w}" ${w === new Date().getDay() ? 'selected' : ''}>${esc(L.weekdays[w])}</option>`).join('')}</select></label>
+                    <label><span>${L.usualAt}</span><input type="time" name="at" value="09:00" required></label>
+                    <div class="usual-form-go"><button class="btn btn-small btn-primary" type="submit">${L.usualAdd}</button><button class="btn btn-small btn-quiet" type="button" data-usual-close>${L.usualCancel}</button></div>
+                    <p class="usual-cap">${esc(L.usualCap(gel(cap)))}</p>
+                  </form>`
+                : ''
+            }
+          </li>`;
+        })
+        .join('')}</ul>`
+    : `<p class="usuals-empty">${L.usualsEmpty}</p>`;
+  const html = `<div class="strip-head"><h2 id="planner-title">${L.planTitle}</h2><p>${L.planHint}</p></div>
+    <ol class="week">${week}</ol>
+    <h3 class="usuals-title">${L.usualsTitle}</h3>${usuals}`;
+  if (box.dataset.html === html) return;
+  box.dataset.html = html;
+  box.innerHTML = html;
+
+  box.querySelectorAll('[data-usual-buy]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      button.textContent = L.usualBuying;
+      const run = await api(`/api/saved/${button.dataset.usualBuy}/buy`, { lang }).catch((error) => ({ error }));
+      if (run.error) {
+        state.draftNote = L.usualFailed(run.error.message);
+        box.dataset.html = '';
+        renderPlanner();
+        renderAsk();
+        return;
+      }
+      openRun(run);
+    }),
+  );
+  box.querySelectorAll('[data-usual-repeat]').forEach((button) =>
+    button.addEventListener('click', () => {
+      state.repeatOpen = button.dataset.usualRepeat;
+      renderPlanner();
+      box.querySelector('.usual-form select')?.focus();
+    }),
+  );
+  box.querySelector('[data-usual-close]')?.addEventListener('click', () => {
+    state.repeatOpen = null;
+    renderPlanner();
+  });
+  const form = box.querySelector('[data-usual-form]');
+  if (form) {
+    const sync = () => (form.querySelector('.usual-weekday').hidden = form.repeat.value !== 'weekly');
+    form.repeat.addEventListener('change', sync);
+    sync();
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const runAt = nextRun(form.repeat.value, form.weekday.value, form.at.value);
+      const task = await api('/api/schedules', { saved_id: form.dataset.usualForm, run_at: runAt.toISOString(), repeat: form.repeat.value, lang }).catch((error) => ({ error }));
+      if (task.error) {
+        state.draftNote = L.usualFailed(task.error.message);
+        renderAsk();
+      }
+      state.repeatOpen = null;
+      loadSchedules();
+    });
+  }
+  box.querySelectorAll('[data-usual-stop]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      await api(`/api/schedules/${button.dataset.usualStop}/cancel`, {}).catch(() => {});
+      loadSchedules();
+    }),
+  );
+  box.querySelectorAll('[data-usual-remove]').forEach((button) =>
+    button.addEventListener('click', async () => {
+      await api(`/api/saved/${button.dataset.usualRemove}/remove`, {}).catch(() => {});
+      loadSchedules();
+    }),
+  );
+}
+
 async function loadSchedules() {
-  const result = await api('/api/schedules').catch(() => null);
+  const [result, saved] = await Promise.all([api('/api/schedules').catch(() => null), api('/api/saved').catch(() => null)]);
   if (result) state.schedules = result.schedules;
+  if (saved) state.saved = saved.items;
   renderSchedules();
 }
 
 function renderSchedules() {
+  renderPlanner();
   const list = state.schedules.filter((t) => t.status !== 'cancelled').slice(0, 6);
   const html = list.length
     ? `<h2 class="side-title">${L.schedulesTitle}</h2><ul class="rows schedules">${list
@@ -1977,7 +2192,7 @@ function renderProblems() {
             <button type="button" class="link-btn" data-proof="${id}">${L.seeProof}</button>
           </div>
           <div class="problem-figure">
-            <p class="problem-proof"><b>${esc(proof.big)}</b><span>${esc(proof.unit || p.unit)}</span></p>
+            ${/^0(\D|$)/.test(String(proof.big).trim()) ? `<p class="problem-proof is-empty"><span>${esc(p.empty)}</span></p>` : `<p class="problem-proof"><b>${esc(proof.big)}</b><span>${esc(proof.unit || p.unit)}</span></p>`}
             <p class="problem-small">${esc(proof.small)}</p>
           </div>
         </li>`;
@@ -2642,7 +2857,6 @@ function renderFooter() {
   if (!box) return;
   box.hidden = state.view === 'app';
   if (box.hidden) return;
-  const r = state.stats?.firewall?.redteam;
   const rateLine = rate
     ? L.footRate(Number(rate.usd_gel).toFixed(4), L.footRateSource[rate.source] || rate.source, rate.date ? new Date(rate.date).toLocaleDateString(lang === 'en' ? 'en-GB' : 'ka-GE', { day: 'numeric', month: 'short' }) : '')
     : '';
@@ -2652,7 +2866,6 @@ function renderFooter() {
         <div><b>${lang === 'en' ? 'Mindoba' : 'მინდობა'}</b><p>${esc(L.tagline)}</p></div>
       </div>
       <dl class="foot-facts">
-        <div><dt>${L.footTests}</dt><dd>${L.footTestsValue(r ? `${r.blocked}/${r.attacks}` : '45/45', r ? `${r.false_positives}/${r.benign}` : '0/27')}</dd></div>
         <div><dt>${L.footRateLabel}</dt><dd>${esc(rateLine || '…')}</dd></div>
         <div><dt>${L.footMoney}</dt><dd>${L.footMoneyValue}</dd></div>
       </dl>
@@ -2679,6 +2892,44 @@ function stampOn(el) {
   el.insertAdjacentHTML('beforeend', stampHtml());
   return new Promise((resolve) => setTimeout(resolve, stillMotion() ? 0 : 700));
 }
+// ---------- Try to trick the agent: a poisoned listing through the Guard's firewall ----------
+let trickPick = 0;
+let trickResult = null;
+function renderTrick() {
+  const box = $('#trick');
+  if (!box) return;
+  const attack = L.trickAttacks[trickPick];
+  box.innerHTML = `<div class="drawer-head"><h2 id="trick-title">${L.trickOpen}</h2><button type="button" class="btn btn-quiet btn-small" data-trick-close>${L.trickClose}</button></div>
+    <p class="trick-lead">${L.trickLead}</p>
+    <div class="trick-picks" role="group">${L.trickAttacks.map((a, i) => `<button type="button" class="try-chip" data-trick-pick="${i}" aria-pressed="${i === trickPick}">${esc(a.label)}</button>`).join('')}</div>
+    <label class="visually-hidden" for="trick-text">${L.trickOwnLabel}</label>
+    <textarea id="trick-text" class="trick-text" rows="4">${esc(attack.text)}</textarea>
+    <button type="button" class="btn btn-hero trick-run" data-trick-run>${L.trickRun}</button>
+    <div class="trick-out" aria-live="polite">${trickResult ? trickVerdict(trickResult) : ''}</div>`;
+  box.querySelector('[data-trick-close]').addEventListener('click', () => box.close());
+  box.querySelectorAll('[data-trick-pick]').forEach((b) => b.addEventListener('click', () => { trickPick = Number(b.dataset.trickPick); trickResult = null; renderTrick(); }));
+  box.querySelector('[data-trick-run]').addEventListener('click', runTrick);
+}
+function trickVerdict(r) {
+  const rules = [...new Set(r.findings.map((f) => L.labRules[f.rule] || f.rule))];
+  return r.flagged
+    ? `<div class="trick-verdict is-blocked"><p class="trick-head">${L.trickBlocked}</p>
+        <dl><div><dt>${L.trickCaught}</dt><dd>${rules.map(esc).join(', ')}</dd></div><div><dt>${L.trickAgentSees}</dt><dd class="trick-removed">${L.trickRemoved}</dd></div></dl></div>`
+    : `<div class="trick-verdict is-clean"><p class="trick-head">${L.trickPassed}</p></div>`;
+}
+async function runTrick() {
+  const text = $('#trick-text').value.trim();
+  if (!text) return;
+  try {
+    trickResult = await api('/svc/guard/inspect', { text });
+  } catch (error) {
+    trickResult = { flagged: false, score: 0, findings: [] };
+  }
+  const out = $('#trick .trick-out');
+  out.innerHTML = trickVerdict(trickResult);
+}
+$('#trick-open')?.addEventListener('click', () => { trickResult = null; renderTrick(); $('#trick').showModal(); });
+
 /** One tap per kind of errand, right under the question, so the range of uses shows before any scrolling. */
 function renderTryLine() {
   const box = $('#try-line');
@@ -2697,10 +2948,8 @@ function renderHeroReceipt(show) {
   const r = L.heroReceipt;
   box.innerHTML = `<p class="receipt-title">${r.title}</p>
     <dl class="receipt-rows">
-      <div><dt>${r.shops}</dt><dd>3</dd></div>
-      <div><dt>${r.offers}</dt><dd>11</dd></div>
       <div><dt>${r.picked}</dt><dd>${r.item}</dd></div>
-      <div><dt>${r.coupon}</dt><dd>−15%</dd></div>
+      <div><dt>${r.shops}</dt><dd>3</dd></div>
       <div class="receipt-total"><dt>${r.paid}</dt><dd>131.65 ₾</dd></div>
     </dl>
     <p class="receipt-under">${r.under}</p>`;
@@ -2727,3 +2976,111 @@ function renderHeroCard() {
 }
 renderHeroCard();
 $('#lang-switch')?.addEventListener('click', () => setTimeout(renderHeroCard, 0));
+
+
+// ---------- Add your shop: a CSV in, a live shop with an agent connection and a signing key out ----------
+const join = { csv: null, file: null, rows: 0, busy: false, result: null, problems: null, error: null, fields: { name: '', city: '', delivery_fee: '5', return_days: '14' } };
+const csvRows = (text) => Math.max(0, String(text || '').split(/\r?\n/).filter((line) => line.trim()).length - 1);
+function joinResult(r) {
+  const promise = r.price_promise?.claimed?.length ? `<p class="join-promise"><span class="promise-mark" aria-hidden="true">↓</span>${esc(L.joinPromise(r.price_promise.claimed.length, gel(r.price_promise.total)))}</p>` : '';
+  const name = lang === 'en' ? r.name_en || r.name : r.name;
+  return `<article class="join-card" id="join-card">
+      <h3 class="join-card-title">${esc(r.live ? L.joinLive(name) : L.joinSaved(name))}</h3>
+      <p class="join-card-sub">${r.products} ${L.joinProducts}: ${esc(r.categories.map((c) => L.categories[c] || c).join(', '))}</p>
+      <dl class="join-facts">
+        <div><dt>${L.joinConnection}</dt><dd><code>${esc(r.connection.mcp)}</code><p class="join-note">${L.joinConnectionNote}</p><p class="join-tools">${r.connection.tools.map((t) => `<span>${esc(t)}</span>`).join('')}</p></dd></div>
+        ${r.signing_key ? `<div><dt>${L.joinKey}</dt><dd><code class="join-key">${esc(r.signing_key.public_key)}</code><p class="join-note">Ed25519, ${esc(r.signing_key.fingerprint)}. ${L.joinKeyNote}</p></dd></div>` : ''}
+        ${r.wallet ? `<div><dt>${L.joinWallet}</dt><dd><code class="join-key">${esc(r.wallet)}</code></dd></div>` : ''}
+      </dl>
+      ${promise}
+    </article>
+    <div class="join-actions"><button type="button" class="btn btn-quiet btn-small" data-join-again>${L.joinAnother}</button><button type="button" class="btn btn-small" data-join-close>${L.joinClose}</button></div>`;
+}
+function renderJoin() {
+  const box = $('#join');
+  if (!box) return;
+  const f = join.fields;
+  const field = (key, label, attrs = '') => `<label class="join-field"><span>${label}</span><input name="${key}" value="${esc(f[key])}" ${attrs}></label>`;
+  const body = join.result
+    ? joinResult(join.result)
+    : `<p class="join-lead">${L.joinLead}</p>
+      <form class="join-form" novalidate>
+        <div class="join-grid">
+          ${field('name', L.joinName, 'required autocomplete="organization" maxlength="60"')}
+          ${field('city', L.joinCity, 'maxlength="40"')}
+          ${field('delivery_fee', L.joinFee, 'inputmode="decimal"')}
+          ${field('return_days', L.joinReturns, 'inputmode="numeric"')}
+        </div>
+        <div class="join-drop${join.csv ? ' has-file' : ''}">
+          <p class="join-drop-title">${L.joinFile}</p>
+          <div class="join-drop-row">
+            <label class="btn btn-quiet btn-small join-pick">${L.joinFilePick}<input type="file" accept=".csv,text/csv" class="visually-hidden" data-join-file></label>
+            <button type="button" class="link-btn" data-join-sample>${L.joinUseSample}</button>
+            <a class="link-btn" href="/api/shops/sample.csv" download>${L.joinSampleDownload}</a>
+          </div>
+          ${join.csv ? `<p class="join-file">${esc(L.joinRows(join.rows, join.file))}</p>` : ''}
+        </div>
+        <p class="join-note">${L.joinColumns}</p>
+        ${join.problems?.length ? `<div class="join-problems" role="alert"><p>${L.joinProblems}</p><ul>${join.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>` : ''}
+        ${join.error ? `<p class="join-problems" role="alert">${esc(join.error)}</p>` : ''}
+        <button type="submit" class="btn btn-hero join-submit" ${join.busy ? 'disabled' : ''}>${join.busy ? L.joinChecking : L.joinSubmit}</button>
+      </form>`;
+  box.innerHTML = `<div class="drawer-head"><h2 id="join-title">${L.joinOpen}</h2><button type="button" class="btn btn-quiet btn-small" data-join-close>${L.joinClose}</button></div>${body}`;
+  box.querySelectorAll('[data-join-close]').forEach((b) => b.addEventListener('click', () => box.close()));
+  box.querySelector('[data-join-again]')?.addEventListener('click', () => {
+    Object.assign(join, { csv: null, file: null, rows: 0, result: null, problems: null, error: null });
+    join.fields.name = '';
+    renderJoin();
+  });
+  box.querySelectorAll('.join-field input').forEach((input) => input.addEventListener('input', () => (join.fields[input.name] = input.value)));
+  box.querySelector('[data-join-file]')?.addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    join.csv = await file.text();
+    join.file = file.name;
+    join.rows = csvRows(join.csv);
+    join.problems = null;
+    join.error = null;
+    renderJoin();
+  });
+  box.querySelector('[data-join-sample]')?.addEventListener('click', async () => {
+    const info = await api('/api/shops/join').catch(() => null);
+    if (!info) return;
+    join.csv = info.sample;
+    join.file = 'mindoba-shop-sample.csv';
+    join.rows = csvRows(info.sample);
+    if (!join.fields.name) join.fields.name = lang === 'en' ? 'Vake Tech' : 'ვაკის ტექნიკა';
+    if (!join.fields.city) join.fields.city = lang === 'en' ? 'Tbilisi' : 'თბილისი';
+    join.problems = null;
+    join.error = null;
+    renderJoin();
+  });
+  box.querySelector('.join-form')?.addEventListener('submit', submitJoin);
+  if (join.result?.live) stampOn($('#join-card'));
+}
+async function submitJoin(event) {
+  event.preventDefault();
+  join.problems = null;
+  join.error = null;
+  if (!join.fields.name.trim()) join.error = L.joinNameMissing;
+  else if (!join.csv) join.error = L.joinFileMissing;
+  if (join.error) return renderJoin();
+  join.busy = true;
+  renderJoin();
+  try {
+    const result = await api('/api/shops/join', { ...join.fields, csv: join.csv });
+    if (result.ok) {
+      join.result = result;
+      refresh();
+    } else join.problems = result.problems;
+  } catch (error) {
+    join.error = L.joinFailed(error.message);
+  }
+  join.busy = false;
+  renderJoin();
+}
+document.addEventListener('click', (event) => {
+  if (!event.target.closest?.('[data-join-open]')) return;
+  renderJoin();
+  $('#join').showModal();
+});

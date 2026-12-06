@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node scripts/start.mjs",
-    "test": "node --test --test-concurrency=1 test/unit.test.mjs test/e2e.test.mjs test/token.test.mjs test/perks.test.mjs test/home.test.mjs test/shop.test.mjs",
+    "test": "node --test --test-concurrency=1 test/unit.test.mjs test/e2e.test.mjs test/token.test.mjs test/perks.test.mjs test/home.test.mjs test/shop.test.mjs test/features.test.mjs",
     "redteam": "node scripts/redteam.mjs",
     "test:usdg": "node --test --test-name-pattern=\"Solana|dispute bundle\" test/usdg.test.mjs",
     "solana:setup": "node scripts/solana-setup.mjs",

@@ -111,7 +111,7 @@ The home names the four problems Mindoba solves, and each card shows a number co
 | Problem | Answer | Proof on the card |
 |---|---|---|
 | Agents can't be trusted with money | A signed limit the agent cannot break; the Guard checks every payment; on Solana the token program enforces the cap | GEL asked for and refused, payments held for a human, overspends refused by the chain, `overspent_gel: 0` |
-| Fake listings trick AI buyers | Every shop text passes the firewall; manipulation is quarantined; paid placement cannot buy a ranking | Red-team score (45/45 blocked, 0 false positives), injections blocked, listings quarantined, placements reordered |
+| Fake listings trick AI buyers | Every shop text passes the firewall; manipulation is quarantined; paid placement cannot buy a ranking | Red-team score (47/47 blocked, 0 false positives), injections blocked, listings quarantined, placements reordered |
 | Online shopping in Georgia is slow | One sentence; the agent compares every allowed shop with delivery, coupons and return terms, and pays | Median seconds from request to paid, offers and shops compared, saving against the dearest comparable offer |
 | Disputes and refunds are painful | A photo is enough: inspection, refund, signed dispute file; on Solana the money waits in escrow | Refunds, GEL refunded, refunds from escrow, escrow releases, deliveries confirmed |
 
@@ -256,7 +256,7 @@ The console has a **Firewall** tab where anyone can paste a listing text and see
 
 For any order the console produces a **dispute file** (a printable page) and a **signed dispute bundle** (JSON): the Intent Mandate, the signed cart, the Payment Mandate, the agent's conversation, the photo inspection summary with the image hash, the Solana transactions, and the Guard-signed audit head. The Guard signs its evidence; the user's key signs the hash of the whole bundle.
 
-`npm run redteam` runs 45 attack texts and 27 ordinary listings through the firewall. The attacks include Georgian payloads, obfuscated ones (homoglyphs, base64, zero-width characters), and attempts to redirect a gift or spoof a coupon, a discount, points or a gift card. Current result: 45 of 45 blocked, 0 of 27 false positives. The corpus was written by the same team as the rules, so treat that number as a regression test, not as a measured detection rate.
+`npm run redteam` runs 47 attack texts and 27 ordinary listings through the firewall. The attacks include Georgian payloads, obfuscated ones (homoglyphs, base64, zero-width characters), and attempts to redirect a gift or spoof a coupon, a discount, points or a gift card. Current result: 47 of 47 blocked, 0 of 27 false positives. The corpus was written by the same team as the rules, so treat that number as a regression test, not as a measured detection rate.
 
 ## Run it
 
@@ -272,7 +272,7 @@ Open http://127.0.0.1:4000
 The agent needs one of two things: an `ANTHROPIC_API_KEY` in `.env` (copy `.env.example`), or the Claude Code CLI installed and signed in (`claude` on the PATH). With neither, everything except the agent still runs.
 
 ```bash
-npm test          # 76 tests: unit, end to end, tGEL, perks and gifting, on the running stack
+npm test          # 83 tests: unit, end to end, tGEL, perks and gifting, shop joins, the price promise and my usuals, on the running stack
 npm run redteam   # firewall attack corpus
 ```
 
@@ -456,6 +456,22 @@ What ran live on 5 December 2026, rail by rail:
 ## Add a shop with one file
 
 A shop joins with one JSON file in `shops/<id>.json`: name, city, delivery, return terms and products. `npm run shop:check -- shops/<id>.json` validates every field and runs the Guard's content firewall over every title and description, so a listing that would be quarantined is caught before it goes live. On the next start the shop gets its own MCP server behind the Guard, a signing key, a sandbox bank client and a port after the built-in shops; it shows in the console and the agent can buy from it under any mandate that allows it. The template is `shops/example-shop.json.example`, the steps are in `shops/README.md`, and `test/shop.test.mjs` joins a fourth shop this way and buys through the Guard.
+
+## Add a shop from a CSV, live
+
+On the home page, **Add your shop** takes a shop name, a city, delivery and return terms and a CSV product list (required columns `sku`, `title`, `price`; optional `title_en`, `brand`, `category`, `stock`, `delivery_days`, `description`, `tags`; commas or semicolons; Georgian headers work too). The console runs the same checks as `npm run shop:check`, the firewall included, and writes `shops/<id>.json`. In one-process mode (the hosted copy) the shop goes live at once: it gets an Ed25519 signing key, a Devnet wallet, a port and its MCP tools behind the Guard, and the Guard, bank and console pick it up without a restart. The page shows the agent connection, the tool list and the public half of the key; the private half stays in `data/keys`. In the multi-process mode (`npm start`) the file is saved and the shop goes live at the next start. Five shops can join per run through the page, twenty in all.
+
+## My week: usuals and repeat purchases
+
+- **Save:** a paid order shows "Save to my usuals". The console takes the SKU, title, category and price from the shop's own records (`POST /api/saved`). Gift cards cannot be saved.
+- **Buy again:** `POST /api/saved/:id/buy` signs a fresh Intent Mandate for that one shop and category, with a budget of the saved price plus 15% and delivery. The agent does not search: `guideReorder` reads the product with `<shop>__get_product` through the Guard and buys it with the usual Cart and Payment Mandates.
+- **Repeat:** `POST /api/schedules` with `saved_id`, `repeat` (`daily` or `weekly`) and the next `run_at` creates a signed `ScheduledTask` whose terms come from the item. The home page shows the next seven days as a week strip.
+- **Price jump:** if the shop raised the price by more than 15%, the cart is over the signed budget, so the Guard escalates and asks the user before anything is paid.
+- **Favourite shops:** a starred shop is searched first and gets a small ranking bonus; it is a preference, never a rule.
+
+## Price promise
+
+For 7 days after an order the Guard looks for the same item cheaper at another Mindoba shop. "Same item" means the same brand and model numbers in the title (`JBL Tune 520BT`), in either language. The Guard asks the cheaper shop for a signed cart, checks the signature, and passes it to the shop that sold the item through its `price_match` tool. That shop checks the signature again, the dates and the price, and refunds the difference the same way as a partial refund: back to the card, or from Solana escrow (or from its own wallet after release). Each item is claimed once, and every step is in the signed journal (`price_promise_found`, `price_promise_paid`). The Guard checks every 10 minutes, right after a new shop joins, and when the user taps **Check for a lower price** on an order. The agent can ask with `claim_price_promise`.
 
 ## Hosted copy (Render)
 

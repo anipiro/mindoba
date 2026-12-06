@@ -13,7 +13,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { PORTS, MERCHANTS, DATA_DIR, url, CONSOLE_HOST } from '../../shared/config.mjs';
+import { PORTS, MERCHANTS, DATA_DIR, url, CONSOLE_HOST, catalogPath } from '../../shared/config.mjs';
+import { checkShop, shopFromCsv, joinShop, onShopJoined, liveJoinAvailable } from '../../shared/shops.mjs';
 import { createApp, HttpError, call, readBody, INTERNAL_HEADER } from '../../shared/http.mjs';
 import { sign, sha256, loadPrivateKey, loadInternalToken, newId } from '../../shared/crypto.mjs';
 import { loadWallet, walletAddresses, approveDelegate, revokeDelegate, readDelegation, mandateAnchorMemo, gelToUnits, DELEGATED, formatUnits, approveCouponNft, explorerTx } from '../../shared/solana.mjs';
@@ -310,13 +311,27 @@ export async function start() {
   app.get('/api/schedules', () => ({ schedules: [...schedules].reverse() }));
 
   app.post('/api/schedules', (req) => {
-    const { text, form, run_at: runAt, repeat = 'once' } = req.body;
+    const { run_at: runAt, repeat = 'once' } = req.body;
+    // A saved item repeats as itself: the console writes the terms from the item, so nothing else is needed.
+    const item = req.body.saved_id ? savedItem(String(req.body.saved_id)) : null;
+    const text = item ? reorderText(item, req.body.lang) : req.body.text;
+    const form = item ? reorderTerms(item) : req.body.form;
     if (!String(text || '').trim()) throw new HttpError(400, 'text_required', 'What should the agent do?');
     if (Number.isNaN(Date.parse(runAt))) throw new HttpError(400, 'run_at_invalid', 'run_at must be a date');
     if (!['once', 'daily', 'weekly'].includes(repeat)) throw new HttpError(400, 'repeat_invalid', 'repeat must be once, daily or weekly');
     if (!form || !Array.isArray(form.allowed_categories) || !Array.isArray(form.allowed_merchants)) throw new HttpError(400, 'form_required', 'The mandate terms are required');
     // The user's consent to the standing task, signed with the user's key like a mandate.
-    const consent = { type: 'ScheduledTask', id: newId('sch'), text: String(text).slice(0, 300), terms: form, run_at: new Date(runAt).toISOString(), repeat, created_at: new Date().toISOString() };
+    const consent = {
+      type: 'ScheduledTask',
+      id: newId('sch'),
+      text: String(text).slice(0, 300),
+      terms: form,
+      run_at: new Date(runAt).toISOString(),
+      repeat,
+      created_at: new Date().toISOString(),
+      ...(item ? { reorder: { saved_id: item.id, merchant_id: item.merchant_id, sku: item.sku, qty: item.qty, unit_price: item.unit_price } } : {}),
+      ...(['ka', 'en'].includes(req.body.lang) ? { lang: req.body.lang } : {}),
+    };
     const task = { ...consent, status: 'scheduled', signature: sign(consent, userKey), runs: [] };
     schedules.push(task);
     saveSchedules();
@@ -339,7 +354,7 @@ export async function start() {
       const created = await createMandate({ ...task.terms, intent: task.terms.intent || task.text, scheduled: { schedule_id: task.id, run_at: task.run_at } });
       run.mandate_id = created.mandate.id;
       run.session_id = created.session_id;
-      forward(await call(`${url('agent')}/sessions/${created.session_id}/messages`, { method: 'POST', body: { text: task.text, scheduled: true } }));
+      forward(await call(`${url('agent')}/sessions/${created.session_id}/messages`, { method: 'POST', body: { text: task.text, scheduled: true, ...(task.reorder ? { reorder: task.reorder } : {}), ...(task.lang ? { lang: task.lang } : {}) } }));
     } catch (error) {
       run.status = 'failed';
       run.error = firstLine(error);
@@ -372,6 +387,101 @@ export async function start() {
       ticking = false;
     }
   }, 15_000).unref();
+
+  // ---- My usuals: an item bought once, saved so the next order needs no search ----
+  const savedFile = path.join(DATA_DIR, 'saved.json');
+  let saved = [];
+  try {
+    saved = JSON.parse(fs.readFileSync(savedFile, 'utf8'));
+  } catch {
+    saved = [];
+  }
+  const saveSaved = () => fs.writeFileSync(savedFile, JSON.stringify(saved, null, 2));
+  const MAX_SAVED = 24;
+
+  function savedItem(id) {
+    const item = saved.find((x) => x.id === id);
+    if (!item) throw new HttpError(404, 'saved_not_found', id);
+    return item;
+  }
+  function catalogProduct(merchantId, sku) {
+    try {
+      return JSON.parse(fs.readFileSync(catalogPath(merchantId), 'utf8')).products.find((p) => p.sku === sku) || null;
+    } catch {
+      return null;
+    }
+  }
+  const reorderText = (item, lang) => (lang === 'en' ? `Buy my usual again: ${item.title_en || item.title}` : `ჩემი ჩვეული ხელახლა: ${item.title}`);
+  // The terms of a reorder: this one shop, this one category, and room for the price to move up to 15%.
+  // A bigger jump stops at the Guard instead of being paid.
+  function reorderTerms(item) {
+    const budget = Math.ceil(item.unit_price * item.qty * 1.15 + (item.delivery_fee || 0));
+    return {
+      intent: reorderText(item, 'en'),
+      budget_total: budget,
+      auto_approve_limit: budget,
+      max_quantity: item.qty,
+      max_authorizations: 2,
+      allowed_categories: [item.category],
+      allowed_merchants: [item.merchant_id],
+      preferred_merchants: [item.merchant_id],
+      payment_rail: readPrefs().default_rail,
+      valid_days: 1,
+    };
+  }
+
+  app.get('/api/saved', () => ({ items: [...saved].reverse() }));
+
+  // Saves an item from a paid order. The price, title and category come from the shop's own records.
+  app.post('/api/saved', async (req) => {
+    const merchantId = knownShop(String(req.body.merchant_id || ''));
+    const shop = forward(await call(`${url(merchantId)}/admin/state`));
+    const order = shop.orders.find((o) => o.order_id === String(req.body.order_id || ''));
+    if (!order) throw new HttpError(404, 'order_not_found', String(req.body.order_id || ''));
+    // Gift cards are made per order and are not in the catalog, so they never qualify.
+    const fits = (i) => (!req.body.sku || i.sku === req.body.sku) && catalogProduct(merchantId, i.sku)?.category !== undefined && catalogProduct(merchantId, i.sku).category !== 'gift_cards';
+    const line = order.items.find(fits);
+    if (!line) throw new HttpError(400, 'nothing_to_save', 'This order has no item that can be bought again');
+    const product = catalogProduct(merchantId, line.sku);
+    const existing = saved.find((x) => x.merchant_id === merchantId && x.sku === line.sku);
+    if (existing) return existing;
+    const item = {
+      id: newId('usual'),
+      merchant_id: merchantId,
+      sku: line.sku,
+      title: product.title || line.title,
+      title_en: product.title_en || null,
+      category: product.category,
+      unit_price: Number(line.unit_price ?? product.price),
+      qty: Math.max(1, Number(line.qty) || 1),
+      delivery_fee: Number(shop.delivery_fee) || 0,
+      saved_at: new Date().toISOString(),
+      from_order: order.order_id,
+    };
+    saved.push(item);
+    saved = saved.slice(-MAX_SAVED);
+    saveSaved();
+    return item;
+  });
+
+  app.post('/api/saved/:id/remove', (req) => {
+    const item = savedItem(req.params.id);
+    saved = saved.filter((x) => x !== item);
+    for (const t of schedules.filter((x) => x.status === 'scheduled' && x.reorder?.saved_id === item.id)) t.status = 'cancelled';
+    saveSaved();
+    saveSchedules();
+    return { removed: item.id };
+  });
+
+  // "Buy again": a fresh mandate for this one item, signed now, and the agent buys exactly that product.
+  app.post('/api/saved/:id/buy', async (req) => {
+    const item = savedItem(req.params.id);
+    const lang = req.body.lang === 'en' ? 'en' : 'ka';
+    const created = await createMandate(reorderTerms(item));
+    const reorder = { saved_id: item.id, merchant_id: item.merchant_id, sku: item.sku, qty: item.qty, unit_price: item.unit_price };
+    forward(await call(`${url('agent')}/sessions/${created.session_id}/messages`, { method: 'POST', body: { text: reorderText(item, lang), reorder, lang } }));
+    return { mandate_id: created.mandate.id, session_id: created.session_id };
+  });
 
   // ---- Price watch: "buy it when it drops under N ₾". Signed now, bought by the agent when the price fits ----
   const watchesFile = path.join(DATA_DIR, 'watches.json');
@@ -564,6 +674,65 @@ export async function start() {
       }),
     );
   });
+
+  // ---- A shop joins: a CSV product list in, an agent connection and a signing key out ----
+  // The same checks as `npm run shop:check`, the Guard's firewall over every text included. The shop's private
+  // key is made and kept in data/keys like the built-in shops' keys; only the public half is shown.
+  onShopJoined((id) => PROXIED.add(id));
+  const joinedThisRun = [];
+  const SAMPLE_CSV = [
+    'sku,title,title_en,brand,category,price,stock,delivery_days,description,tags',
+    'VK-JBL-T520,JBL Tune 520BT უსადენო ყურსასმენი,JBL Tune 520BT wireless headphones,JBL,audio,129,8,1,"Bluetooth 5.3, up to 57 hours of battery, foldable.",ყურსასმენი|უსადენო|headphones|bluetooth',
+    'VK-ANKER-65W,Anker 65W USB-C დამტენი,Anker 65W USB-C charger,Anker,accessories,79,15,1,"Two USB-C ports and one USB-A, charges a laptop and a phone.",დამტენი|charger|usb-c',
+    'VK-LOGI-K120,Logitech K120 კლავიატურა,Logitech K120 keyboard,Logitech,peripherals,35,20,2,Quiet keys and a spill-resistant body.,კლავიატურა|keyboard',
+  ].join('\n');
+  app.get('/api/shops/sample.csv', (req, res) => {
+    res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="mindoba-shop-sample.csv"' });
+    res.end(`﻿${SAMPLE_CSV}\n`);
+  });
+  app.get('/api/shops/join', () => ({ live: liveJoinAvailable(), sample: SAMPLE_CSV, joined: joinedThisRun }));
+  app.post('/api/shops/join', async (req) => {
+    const body = req.body || {};
+    if (String(body.csv || '').length > 300_000) throw new HttpError(413, 'csv_too_large', 'The CSV is larger than 300 KB');
+    if (!String(body.name || '').trim()) throw new HttpError(400, 'shop_name_missing', 'The shop needs a name');
+    if (joinedThisRun.length >= 5) throw new HttpError(429, 'too_many_shops', 'Five shops can join per run of the demo');
+    const built = shopFromCsv(body);
+    if (!built.shop) return { ok: false, problems: built.problems, warnings: [] };
+    const { problems, warnings } = checkShop(built.shop);
+    if (problems.length) return { ok: false, id: built.shop.id, problems, warnings };
+    if (body.dry_run) return { ok: true, dry_run: true, id: built.shop.id, products: built.shop.products.length, warnings };
+    let joined;
+    try {
+      joined = await joinShop(built.shop);
+    } catch (error) {
+      throw new HttpError(409, error.code || 'join_failed', firstLine(error));
+    }
+    const { loadPublicKeys } = await import('../../shared/crypto.mjs');
+    const pem = loadPublicKeys()[joined.id] || null;
+    const raw = pem ? crypto.createPublicKey(pem).export({ type: 'spki', format: 'der' }).subarray(-32) : null;
+    const result = {
+      ok: true,
+      id: joined.id,
+      name: built.shop.name,
+      name_en: built.shop.name_en,
+      live: joined.live,
+      products: built.shop.products.length,
+      categories: [...new Set(built.shop.products.map((p) => p.category))],
+      warnings,
+      connection: { mcp: `guard/mcp/${joined.id}`, tools: ['search_products', 'get_product', 'create_checkout', 'complete_checkout', 'get_order', 'request_refund', 'price_match'] },
+      signing_key: raw ? { algorithm: 'Ed25519', public_key: raw.toString('base64'), fingerprint: sha256(raw.toString('base64')).slice(0, 16) } : null,
+      wallet: walletAddresses()[joined.id] || null,
+    };
+    joinedThisRun.push({ id: result.id, name: result.name, name_en: result.name_en, live: result.live, products: result.products });
+    // A new shop may sell something cheaper than a past order paid: the price promise runs at once.
+    if (result.live) result.price_promise = await checkPricePromise().catch(() => null);
+    return result;
+  });
+
+  // ---- Price promise: run the Guard's check now ----
+  const checkPricePromise = async (orderId) =>
+    forward(await call(`${url('guard')}/price-promise/check`, { method: 'POST', body: orderId ? { order_id: orderId } : {}, timeout: 60_000 }));
+  app.post('/api/price-promise', (req) => checkPricePromise(req.body?.order_id));
 
   // ---- Wallet & perks ----
   // The user's wallet (held here) approves the Guard's key to burn each new coupon NFT, so a

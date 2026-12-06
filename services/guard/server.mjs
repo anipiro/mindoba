@@ -61,9 +61,13 @@ import {
   burnCouponNft,
 } from '../../shared/solana.mjs';
 import { createPerks } from './perks.mjs';
+import { onShopJoined } from '../../shared/shops.mjs';
+import { productKey, PRICE_PROMISE_DAYS, PRICE_PROMISE_MS } from '../../shared/price-promise.mjs';
 import { chargeOf, railAmountOf, isGiftCardSku, couponProblem, MINT_COUPON_POINTS, GIFT_CARD_AMOUNTS, GIFT_CARD_SKU } from '../../shared/perks.mjs';
 
 const GUARD = 'mindoba-guard';
+// Shop tools that send money back to the user. The Guard checks each refund the same way.
+const REFUND_TOOLS = new Set(['request_refund', 'price_match']);
 const firstLine = (error) => String(error.message).split('\n')[0];
 
 export async function start() {
@@ -82,6 +86,11 @@ export async function start() {
   const subscribers = new Set();
   const upstream = new Map(); // merchant id -> MCP client
   const solanaAddresses = walletAddresses(); // registered Devnet wallets: payer, escrow and one per shop
+  // A shop that joins while running brings a new signing key and wallet.
+  onShopJoined(() => {
+    Object.assign(publicKeys, loadPublicKeys());
+    Object.assign(solanaAddresses, walletAddresses());
+  });
   let solanaBalance = { at: 0, units: null, error: null };
 
   const funding = () => solanaAddresses[FUNDING_WALLET]; // the wallet payments leave and refunds return to
@@ -664,7 +673,7 @@ export async function start() {
 
     // A refund the shop paid from its own wallet, after the escrow had been released to it.
     const refundSig = order.refund?.solana_signature;
-    if (tool === 'request_refund' && refundSig && authorization.escrow === 'RELEASED' && !(authorization.refund_signatures || []).includes(refundSig)) {
+    if (REFUND_TOOLS.has(tool) && refundSig && authorization.escrow === 'RELEASED' && !(authorization.refund_signatures || []).includes(refundSig)) {
       const held = heldUnits(authorization);
       const partial = order.refund.partial === true && Number.isInteger(order.refund.units) && order.refund.units < held;
       const units = partial ? order.refund.units : held;
@@ -842,15 +851,17 @@ export async function start() {
         return 'გადახდის მინდობილობა Guard-ის გაცემული არ არის ან სხვა კალათას ეკუთვნის.';
       }
     }
-    if (tool === 'get_order' || tool === 'request_refund') {
+    if (tool === 'get_order' || REFUND_TOOLS.has(tool)) {
       const order = orders.get(args.order_id);
       if (!order || order.mandate_id !== record.mandate.id) return 'ეს შეკვეთა ამ მინდობილობით არ გაფორმებულა.';
     }
     return null;
   }
 
-  async function proxyCall(mandateId, merchantId, tool, args) {
-    const active = activeMandate(mandateId);
+  // actor 'guard': a call the Guard makes on its own (the price promise). It may run after the mandate ended,
+  // because it only ever returns money to the user.
+  async function proxyCall(mandateId, merchantId, tool, args, { actor = 'agent' } = {}) {
+    const active = actor === 'guard' && mandates.has(mandateId) ? { record: mandates.get(mandateId) } : activeMandate(mandateId);
     if (active.error) return toolJson({ error: active.error, message: active.message }, true);
     const { record } = active;
 
@@ -876,7 +887,7 @@ export async function start() {
       return toolJson({ error: 'blocked_by_guard', message: refusal }, true);
     }
 
-    audit.record('agent', 'tool_call', mandateId, {
+    audit.record(actor, 'tool_call', mandateId, {
       merchant_id: merchantId,
       tool,
       args:
@@ -940,7 +951,7 @@ export async function start() {
       if (owner) owner.order_id = clean.order_id;
     }
     // The gift card part of a refund goes back to the gift card first.
-    if (tool === 'request_refund' && clean.refund?.gift_card_gel > 0 && clean.refund.id) {
+    if (REFUND_TOOLS.has(tool) && clean.refund?.gift_card_gel > 0 && clean.refund.id) {
       const paid = ofMandate(mandateId).find((a) => a.order_id === clean.order_id);
       if (paid && !(paid.refunds_seen ||= []).includes(clean.refund.id)) {
         paid.refunds_seen.push(clean.refund.id);
@@ -958,7 +969,7 @@ export async function start() {
       try {
         // The shop agreed to refund an order whose money is still in escrow: the Guard sends it back.
         const held = ofMandate(mandateId).find((a) => a.order_id === clean.order_id && a.escrow === 'ESCROW_HELD');
-        if (tool === 'request_refund' && clean.escrow_refund_requested && held) {
+        if (REFUND_TOOLS.has(tool) && clean.escrow_refund_requested && held) {
           const { signature, full } = await refundFromEscrow(held, clean.order_id, clean.refund?.reason, clean.refund?.units);
           const told = await notifyShop(merchantId, clean.order_id, { state: 'REFUNDED', signature });
           Object.assign(clean, told.ok ? told.data : {}, { guard_verified_payment_status: full ? 'Returned' : 'PartialReturned' });
@@ -987,6 +998,74 @@ export async function start() {
     );
     return server;
   }
+
+  // ---- Price promise ----
+  // For 7 days after an order the Guard looks for the same item cheaper at another Mindoba shop. It asks
+  // that shop for a signed cart (a price it will really sell at), checks the signature, and hands it to the
+  // shop that sold the item, which pays the difference back. Each item is claimed once.
+  const promiseClaims = new Map(); // `${order_id}:${sku}` -> result
+  async function shopCall(merchantId, tool, args) {
+    const result = await (await upstreamClient(merchantId)).callTool({ name: tool, arguments: args }, undefined, { timeout: 30_000 });
+    const { clean } = sanitize(parseToolResult(result));
+    return { data: clean, isError: Boolean(result.isError) };
+  }
+
+  async function claimPricePromise(orderId) {
+    const link = orders.get(orderId);
+    if (!link || link.paid_by === 'gift_card') return { order_id: orderId, claimed: [], checked: 0 };
+    const { data: order, isError } = await shopCall(link.merchant_id, 'get_order', { order_id: orderId });
+    if (isError || !['paid', 'partially_refunded'].includes(order.status)) return { order_id: orderId, claimed: [], checked: 0 };
+    if (Date.now() - Date.parse(order.created_at) > PRICE_PROMISE_MS) return { order_id: orderId, claimed: [], checked: 0, expired: true };
+    const claimed = [];
+    let checked = 0;
+    for (const line of order.items || []) {
+      const claimKey = `${orderId}:${line.sku}`;
+      const key = productKey(line.title);
+      if (!key || promiseClaims.has(claimKey) || (order.price_matches || []).some((m) => m.sku === line.sku)) continue;
+      checked += 1;
+      // The cheapest same item at any other shop that is online, leaving out anything in quarantine.
+      let best = null;
+      for (const other of MERCHANTS.filter((id) => id !== link.merchant_id)) {
+        try {
+          const { data } = await shopCall(other, 'search_products', { category: line.category });
+          for (const p of data.products || []) {
+            if (p.guard_warning || quarantine.has(p.sku) || !(p.stock > 0) || productKey(p.title) !== key && productKey(p.title_en) !== key) continue;
+            if (p.price < line.unit_price && (!best || p.price < best.price)) best = { merchant: other, sku: p.sku, price: p.price };
+          }
+        } catch {
+          upstream.delete(other); // a shop that is down is simply not compared
+        }
+      }
+      if (!best) continue;
+      const { data: offer, isError: noCart } = await shopCall(best.merchant, 'create_checkout', { items: [{ sku: best.sku, qty: 1 }] });
+      if (noCart || !offer.cart || !verify(offer.cart, offer.merchant_signature, publicKeys[best.merchant])) continue;
+      audit.record('guard', 'price_promise_found', link.mandate_id, { order_id: orderId, sku: line.sku, paid: line.unit_price, merchant_id: best.merchant, price: best.price, cart_id: offer.cart.cart_id });
+      const outcome = await proxyCall(link.mandate_id, link.merchant_id, 'price_match', { order_id: orderId, sku: line.sku, competitor_offer: { cart: offer.cart, merchant_signature: offer.merchant_signature } }, { actor: 'guard' });
+      const result = JSON.parse(outcome.content[0].text);
+      promiseClaims.set(claimKey, result);
+      if (outcome.isError) {
+        audit.record('guard', 'price_promise_refused', link.mandate_id, { order_id: orderId, sku: line.sku, reason: result.reason || result.error });
+        continue;
+      }
+      audit.record('guard', 'price_promise_paid', link.mandate_id, { ...result.price_match, order_id: orderId, merchant_id: link.merchant_id, rail: order.rail });
+      claimed.push({ ...result.price_match, order_id: orderId, merchant_id: link.merchant_id, rail: order.rail });
+    }
+    return { order_id: orderId, claimed, checked };
+  }
+
+  let sweeping = null;
+  async function sweepPricePromise() {
+    sweeping ||= (async () => {
+      const results = [];
+      for (const orderId of [...orders.keys()]) results.push(await claimPricePromise(orderId).catch((error) => ({ order_id: orderId, error: firstLine(error), claimed: [] })));
+      return results.flatMap((r) => r.claimed);
+    })().finally(() => {
+      sweeping = null;
+    });
+    return sweeping;
+  }
+  const promiseTimer = setInterval(() => sweepPricePromise().catch(() => {}), Number(process.env.PRICE_PROMISE_SWEEP_MS || 10 * 60_000));
+  promiseTimer.unref?.();
 
   /** The Guard's own tools: what the agent may do, and the only way to get a payment authorized. */
   function buildGuardTools(mandateId) {
@@ -1063,6 +1142,19 @@ export async function start() {
         const authorization = authorizations.get(decision.payment_mandate.mandate.id);
         const cards = (authorization?.gift_cards_issued || []).map((code) => perks.giftCard(code)).map((g) => ({ gift_card_code: g.code, amount_gel: g.initial_gel, recipient_name: g.recipient_name, message: g.message }));
         return toolJson({ status: paid.status || 'failed', order: paid, gift_cards: cards });
+      },
+    );
+
+    server.registerTool(
+      'claim_price_promise',
+      {
+        description: `Price promise: for ${PRICE_PROMISE_DAYS} days after an order, if the same item is cheaper at another Mindoba shop, the shop that sold it pays the difference back. The Guard compares the shops, gets the cheaper price as a signed cart and claims the difference. It also runs on its own every few minutes; call this when the user asks whether a past order got cheaper.`,
+        inputSchema: { order_id: z.string() },
+      },
+      async ({ order_id: orderId }) => {
+        const link = orders.get(orderId);
+        if (!link || link.mandate_id !== mandateId) return toolJson({ error: 'blocked_by_guard', message: 'ეს შეკვეთა ამ მინდობილობით არ გაფორმებულა.' }, true);
+        return toolJson(await claimPricePromise(orderId));
       },
     );
 
@@ -1446,6 +1538,13 @@ export async function start() {
   });
 
   app.get('/audit', (req) => ({ entries: audit.list(req.query.mandate), chain: audit.verify() }));
+
+  // Run the price promise now (the console calls it after a shop joins, and from the order's button).
+  app.post('/price-promise/check', async (req) => {
+    requireInternal(req);
+    const claimed = req.body?.order_id ? (await claimPricePromise(String(req.body.order_id))).claimed : await sweepPricePromise();
+    return { claimed, total: round(claimed.reduce((sum, c) => sum + c.difference, 0)) };
+  });
 
   // The chain state plus the Guard's signature over its head. Check it with the public key.
   app.get('/audit/verify', () => ({ ...audit.verify(), signed_head: audit.signedHead(), guard_public_key: publicKeys[GUARD] }));

@@ -287,6 +287,25 @@
       "description": "პასტერიზებული ძროხის რძე, 3.2% ცხიმიანობა."
     },
     {
+      "sku": "SM-BUTTER-200",
+      "title": "კარაქი 82%, 200 გ",
+      "title_en": "Butter 82%, 200 g",
+      "brand": "სოფლის ნობათი",
+      "category": "groceries",
+      "unit": "200 გ",
+      "tags": [
+        "კარაქი",
+        "butter",
+        "კარაქის"
+      ],
+      "price": 8.9,
+      "stock": 40,
+      "delivery_days": 0,
+      "rating": 4.6,
+      "warranty_months": 0,
+      "description": "ძროხის რძის ნაღების კარაქი, 82% ცხიმიანობა."
+    },
+    {
       "sku": "SM-BREAD-SOUR",
       "title": "ხაშის პური, 600 გ",
       "title_en": "Sourdough bread, 600 g",

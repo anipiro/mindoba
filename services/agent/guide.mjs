@@ -54,11 +54,14 @@ const T = {
     pending: (id) => `გადახდა ჯერ მუშავდება (შეკვეთა ${id}). ხელახლა ნუ იყიდი, ჯერ შეკვეთის სტატუსს შევამოწმებ.`,
     refundDone: (r) => `თანხა დაბრუნდა: ${money(r.amount ?? r.refund?.amount ?? 0)}.`,
     refundRefused: (r) => `დაბრუნება ვერ მოხერხდა: ${r}`,
+    reorder: (title, shop) => `შენი ჩვეული: ${title}, ${shop}. ძებნა არ მჭირდება, ვყიდულობ იმავე პროდუქტს.`,
+    reorderGone: (title) => `${title} ახლა მარაგში აღარ არის, ამიტომ არაფერი ვიყიდე.`,
+    reorderPrice: (title, was, now) => `${title}-ის ფასი შეიცვალა: ${money(was)}-დან ${money(now)}-მდე.`,
     scheduled: 'დაგეგმილი დავალება: ვყიდულობ საუკეთესო ვარიანტს მინდობილობის ფარგლებში.',
   },
   en: {
     looking: 'The model is unavailable right now, so I am searching by fixed rules: same mandate, same Guard.',
-    found: (n, shops) => `I found ${n} matching options across ${shops} shops. Pick one and press "Buy".`,
+    found: (n, shops) => `I found ${n} matching ${n === 1 ? 'option' : 'options'} ${shops === 1 ? 'at one shop' : `across ${shops} shops`}. Pick one and press "Buy".`,
     none: 'Nothing within the mandate matches. Try other words or change the budget.',
     noMandate: (m) => `The mandate is not active: ${m}`,
     skipped: (shops) => `Shops that did not answer: ${shops}.`,
@@ -72,6 +75,9 @@ const T = {
     pending: (id) => `The payment is still processing (order ${id}). Do not buy again; I will check the order status first.`,
     refundDone: (r) => `Refunded: ${money(r.amount ?? r.refund?.amount ?? 0)}.`,
     refundRefused: (r) => `The refund did not go through: ${r}`,
+    reorder: (title, shop) => `Your usual: ${title} from ${shop}. No search needed, buying the same product.`,
+    reorderGone: (title) => `${title} is out of stock right now, so I did not buy anything.`,
+    reorderPrice: (title, was, now) => `The price of ${title} changed from ${money(was)} to ${money(now)}.`,
     scheduled: 'Scheduled task: buying the best option within the mandate.',
   },
 };
@@ -251,4 +257,35 @@ export async function guideAuto({ mandateId, text, emit, lang = langOf(text) }) 
   const { options } = await guideSearch({ mandateId, text, emit, lang, limit: 3 });
   if (!options.length) return { status: 'nothing_found' };
   return guideBuy({ mandateId, option: options[0], emit, lang });
+}
+
+/** Buys a saved item again: the exact product from the same shop, read by SKU, then the usual Guard checks. */
+export async function guideReorder({ mandateId, reorder, emit, lang = 'ka' }) {
+  const t = T[lang];
+  const toolbox = await connectTools(mandateId);
+  const call = caller(toolbox, emit);
+  let option;
+  try {
+    const { data, isError } = await call(`${reorder.merchant_id}__get_product`, { sku: String(reorder.sku) });
+    const p = data.product;
+    if (isError || !p) {
+      emit({ type: 'assistant_text', text: t.failed(data.error || 'product_not_found'), by: 'guide' });
+      return { status: 'not_found' };
+    }
+    const title = lang === 'en' ? p.title_en || p.title : p.title;
+    if (p.guard_warning || p.quarantined) {
+      emit({ type: 'assistant_text', text: t.quarantined(1), by: 'guide' });
+      return { status: 'quarantined' };
+    }
+    if (!p.in_stock) {
+      emit({ type: 'assistant_text', text: t.reorderGone(title), by: 'guide' });
+      return { status: 'out_of_stock' };
+    }
+    option = { ...p, merchant_id: reorder.merchant_id, merchant_name: data.merchant_name || reorder.merchant_id, favorite: true };
+    emit({ type: 'assistant_text', text: t.reorder(title, option.merchant_name), by: 'guide' });
+    if (reorder.unit_price && Math.abs(Number(reorder.unit_price) - p.price) >= 0.01) emit({ type: 'assistant_text', text: t.reorderPrice(title, reorder.unit_price, p.price), by: 'guide' });
+  } finally {
+    await toolbox.close();
+  }
+  return guideBuy({ mandateId, option, qty: reorder.qty || 1, emit, lang });
 }

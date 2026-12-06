@@ -13,7 +13,8 @@ import { DATA_DIR, MERCHANTS, url, APPROVAL_TIMEOUT_MS } from '../../shared/conf
 import { SYSTEM_PROMPT } from './loop.mjs';
 
 const BINARY = process.env.CLAUDE_CLI || 'claude';
-const SERVERS = ['guard', ...MERCHANTS];
+// Read on every run: a shop can join while Mindoba is running.
+const servers = () => ['guard', ...MERCHANTS];
 
 export function cliAvailable() {
   try {
@@ -45,7 +46,7 @@ export async function runTurnWithCli({ session, text, image, emit }) {
     mcpFile,
     JSON.stringify({
       mcpServers: Object.fromEntries(
-        SERVERS.map((name) => [name, { type: 'http', url: `${url('guard')}/mcp/${name}`, headers: { 'x-mandate-id': session.mandateId } }]),
+        servers().map((name) => [name, { type: 'http', url: `${url('guard')}/mcp/${name}`, headers: { 'x-mandate-id': session.mandateId } }]),
       ),
     }),
   );
@@ -62,7 +63,7 @@ export async function runTurnWithCli({ session, text, image, emit }) {
     '--strict-mcp-config',
     '--system-prompt-file', promptFile,
     '--tools', '',
-    '--allowedTools', ...SERVERS.map((name) => `mcp__${name}`),
+    '--allowedTools', ...servers().map((name) => `mcp__${name}`),
     '--setting-sources', 'project',
     ...(process.env.AGENT_MODEL ? ['--model', process.env.AGENT_MODEL] : []),
     ...(first ? ['--session-id', session.cli] : ['--resume', session.cli]),

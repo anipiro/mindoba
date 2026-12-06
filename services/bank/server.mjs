@@ -18,6 +18,7 @@
 // what makes the control component impossible to bypass.
 import { pathToFileURL } from 'node:url';
 import { PORTS, MERCHANTS, SANDBOX_API_KEY, sandboxSecret, url } from '../../shared/config.mjs';
+import { onShopJoined } from '../../shared/shops.mjs';
 import { createApp, HttpError, call, requireInternal } from '../../shared/http.mjs';
 import { verify, loadPublicKeys, newId } from '../../shared/crypto.mjs';
 
@@ -47,6 +48,10 @@ export async function start() {
     nextOutcome: 'approve', // approve | decline | timeout, applies to the next agent payment only
   };
   const clients = new Set([...MERCHANTS, GUARD]);
+  onShopJoined((id) => {
+    clients.add(id);
+    Object.assign(publicKeys, loadPublicKeys());
+  });
   // In TPay the default callback URL is set in the merchant dashboard.
   const defaultCallback = (merchantId) => `${url(merchantId)}/webhooks/payment`;
 
